@@ -259,16 +259,17 @@ export class AdminController {
     const [product] = await this.sql`SELECT id, code, name FROM products WHERE id = ${productId}`
     if (!product) throw new NotFoundException('Produto não encontrado')
 
-    const since = `date_trunc('month', NOW()) - INTERVAL '11 months'`
+    // Meses no fuso de Brasília (01/12/2026): em UTC o mês virava às 21h daqui e
+    // o card "Realizado até agora" de dezembro somou R$ 148,50 da noite de 30/11.
 
     // ── Faturamento por mês (pedidos pagos) ──
     const revenueRows = await this.sql`
-      SELECT to_char(date_trunc('month', paid_at), 'YYYY-MM') AS month,
+      SELECT to_char(date_trunc('month', paid_at AT TIME ZONE 'America/Sao_Paulo'), 'YYYY-MM') AS month,
              SUM(contracted_amount)::bigint AS revenue_cents,
              COUNT(*)::int AS payments
       FROM orders
       WHERE product_id = ${productId} AND status = 'paid' AND paid_at IS NOT NULL
-        AND paid_at >= date_trunc('month', NOW()) - INTERVAL '11 months'
+        AND paid_at >= ((date_trunc('month', NOW() AT TIME ZONE 'America/Sao_Paulo') - INTERVAL '11 months') AT TIME ZONE 'America/Sao_Paulo')
       GROUP BY 1
     `
 
@@ -280,9 +281,9 @@ export class AdminController {
         WHERE product_id = ${productId} AND status = 'paid' AND paid_at IS NOT NULL
         GROUP BY customer_id
       )
-      SELECT to_char(date_trunc('month', first_paid_at), 'YYYY-MM') AS month, COUNT(*)::int AS new_customers
+      SELECT to_char(date_trunc('month', first_paid_at AT TIME ZONE 'America/Sao_Paulo'), 'YYYY-MM') AS month, COUNT(*)::int AS new_customers
       FROM fp
-      WHERE first_paid_at >= date_trunc('month', NOW()) - INTERVAL '11 months'
+      WHERE first_paid_at >= ((date_trunc('month', NOW() AT TIME ZONE 'America/Sao_Paulo') - INTERVAL '11 months') AT TIME ZONE 'America/Sao_Paulo')
       GROUP BY 1
     `
 
@@ -294,23 +295,23 @@ export class AdminController {
         WHERE product_id = ${productId} AND status = 'paid' AND paid_at IS NOT NULL
         GROUP BY customer_id
       )
-      SELECT to_char(date_trunc('month', o.paid_at), 'YYYY-MM') AS month, COUNT(*)::int AS renewals
+      SELECT to_char(date_trunc('month', o.paid_at AT TIME ZONE 'America/Sao_Paulo'), 'YYYY-MM') AS month, COUNT(*)::int AS renewals
       FROM orders o
       JOIN fp ON fp.customer_id = o.customer_id
       WHERE o.product_id = ${productId} AND o.status = 'paid' AND o.paid_at > fp.first_paid_at
-        AND o.paid_at >= date_trunc('month', NOW()) - INTERVAL '11 months'
+        AND o.paid_at >= ((date_trunc('month', NOW() AT TIME ZONE 'America/Sao_Paulo') - INTERVAL '11 months') AT TIME ZONE 'America/Sao_Paulo')
       GROUP BY 1
     `
 
     // ── Churn por mês (licenças cujo acesso terminou e o cliente não está mais ativo) ──
     const churnRows = await this.sql`
-      SELECT to_char(date_trunc('month', COALESCE(l.grace_until, l.expires_at)), 'YYYY-MM') AS month,
+      SELECT to_char(date_trunc('month', COALESCE(l.grace_until, l.expires_at) AT TIME ZONE 'America/Sao_Paulo'), 'YYYY-MM') AS month,
              COUNT(DISTINCT l.customer_id)::int AS churned
       FROM licenses l
       WHERE l.product_id = ${productId}
         AND l.expires_at IS NOT NULL
         AND COALESCE(l.grace_until, l.expires_at) < NOW()
-        AND COALESCE(l.grace_until, l.expires_at) >= date_trunc('month', NOW()) - INTERVAL '11 months'
+        AND COALESCE(l.grace_until, l.expires_at) >= ((date_trunc('month', NOW() AT TIME ZONE 'America/Sao_Paulo') - INTERVAL '11 months') AT TIME ZONE 'America/Sao_Paulo')
         AND NOT EXISTS (
           SELECT 1 FROM licenses l2
           WHERE l2.customer_id = l.customer_id AND l2.product_id = l.product_id
@@ -342,7 +343,8 @@ export class AdminController {
     const churnMap = toMap(churnRows, 'churned')
 
     const months: string[] = []
-    const now = new Date()
+    // "Agora" em Brasília (UTC-3 fixo desde 2019): os meses da série seguem o fuso daqui.
+    const now = new Date(Date.now() - 3 * 60 * 60 * 1000)
     for (let i = 11; i >= 0; i--) {
       const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1))
       months.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`)
@@ -421,8 +423,8 @@ export class AdminController {
     const cardMap = new Map<string, number>()
     const dCard = new Map<string, number>()
     for (const c of cartao) {
-      const mes = c.pagoEm.toISOString().slice(0, 7)
       const dia = diaBr(c.pagoEm)
+      const mes = dia.slice(0, 7)
       somar(revenueMap, mes, c.valorCents)
       somar(dRevenue, dia, c.valorCents)
       somar(cardMap, mes, c.valorCents)
