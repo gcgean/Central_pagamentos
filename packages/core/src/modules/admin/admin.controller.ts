@@ -588,6 +588,112 @@ export class AdminController {
     return this.audit.findRecent(100)
   }
 
+  // Pagamentos NÃO aprovados do produto num intervalo (08/12/2026), para o
+  // aviso no Telegram e o resumo diário do NoSigilo:
+  //   cartao_recusado     – 1ª cobrança do cartão recusada (invoice.payment_failed, subscription_create)
+  //   renovacao_recusada  – renovação recusada, só a 1ª tentativa (a Stripe tenta de novo sozinha)
+  //   cartao_desistiu     – abriu a página do cartão e saiu sem pagar (checkout.session.expired)
+  //   pix_nao_pago        – Pix gerado há mais de 2 h e ainda não pago
+  // Somente leitura: webhook_events (Stripe) e charges (Pix).
+  @Get('payment-failures')
+  @ApiOperation({ summary: 'Pagamentos não aprovados do produto (cartão recusado, desistência, Pix não pago)' })
+  async getPaymentFailures(
+    @Query('productId') productId?: string,
+    @Query('since') since?: string,
+    @Query('until') until?: string,
+  ) {
+    if (!productId) throw new BadRequestException('productId é obrigatório')
+    const [product] = await this.sql`SELECT id, name FROM products WHERE id = ${productId}`
+    if (!product) throw new NotFoundException('Produto não encontrado')
+    const desde = since && !Number.isNaN(Date.parse(since)) ? new Date(since) : new Date(Date.now() - 24 * 3600 * 1000)
+    const ate = until && !Number.isNaN(Date.parse(until)) ? new Date(until) : new Date()
+    const alvo = String(product.name).toUpperCase()
+
+    type Falha = { tipo: string; em: string; email: string | null; customerId: string | null; valorCents: number; detalhe: string | null }
+    const itens: Falha[] = []
+
+    // Stripe: sessões expiradas e faturas recusadas.
+    const eventos = await this.sql`
+      SELECT w.created_at, w.payload
+      FROM webhook_events w
+      WHERE w.gateway_name = 'stripe'
+        AND w.created_at >= ${desde.toISOString()} AND w.created_at < ${ate.toISOString()}
+        AND w.payload->>'type' IN ('checkout.session.expired', 'invoice.payment_failed')
+    `
+    const refsAssinatura: string[] = []
+    for (const e of eventos as any[]) {
+      const o = e.payload?.data?.object ?? {}
+      const m = /^subscription:([0-9a-f-]{36})$/i.exec(String(o?.metadata?.externalReference ?? ''))
+      if (m) refsAssinatura.push(m[1])
+    }
+    const assinaturasDoProduto = new Map<string, string>()
+    if (refsAssinatura.length) {
+      const rows = await this.sql`
+        SELECT id::text, customer_id::text FROM subscriptions WHERE id::text IN ${this.sql(refsAssinatura)} AND product_id = ${productId}`
+      for (const r of rows as any[]) assinaturasDoProduto.set(String(r.id), String(r.customer_id))
+    }
+    for (const e of eventos as any[]) {
+      const o = e.payload?.data?.object ?? {}
+      const em = new Date(e.created_at).toISOString()
+      if (e.payload?.type === 'checkout.session.expired') {
+        const m = /^subscription:([0-9a-f-]{36})$/i.exec(String(o?.metadata?.externalReference ?? ''))
+        if (!m || !assinaturasDoProduto.has(m[1])) continue
+        itens.push({
+          tipo: 'cartao_desistiu', em,
+          email: String(o.customer_email || o.customer_details?.email || '').toLowerCase() || null,
+          customerId: assinaturasDoProduto.get(m[1]) ?? null,
+          valorCents: Number(o.amount_total || 0), detalhe: null,
+        })
+        continue
+      }
+      // invoice.payment_failed
+      const descricao = (o?.lines?.data ?? []).map((l: any) => String(l?.description ?? '')).join(' ').toUpperCase()
+      if (!descricao.includes(alvo)) continue
+      const primeira = o.billing_reason === 'subscription_create'
+      if (!primeira && Number(o.attempt_count || 0) > 1) continue
+      itens.push({
+        tipo: primeira ? 'cartao_recusado' : 'renovacao_recusada', em,
+        email: String(o.customer_email || '').toLowerCase() || null,
+        customerId: null,
+        valorCents: Number(o.amount_due || 0),
+        detalhe: o.last_finalization_error?.message ?? null,
+      })
+    }
+
+    // Pix gerado e não pago em 2 h (conta pela hora em que foi gerado).
+    const limitePix = new Date(Math.min(ate.getTime(), Date.now() - 2 * 3600 * 1000))
+    if (limitePix > desde) {
+      const pix = await this.sql`
+        SELECT ch.created_at, ch.amount::int AS valor, ch.customer_id::text AS cliente, c.email
+        FROM charges ch
+        JOIN invoices i ON i.id = ch.invoice_id
+        LEFT JOIN orders o ON o.id = i.order_id
+        LEFT JOIN subscriptions s ON s.id = i.subscription_id
+        LEFT JOIN customers c ON c.id = ch.customer_id
+        WHERE ch.payment_method = 'pix' AND ch.status <> 'paid'
+          AND ch.created_at >= ${desde.toISOString()} AND ch.created_at < ${limitePix.toISOString()}
+          AND COALESCE(o.product_id, s.product_id) = ${productId}
+          -- Quem gerou outro Pix depois e pagou não conta como falha.
+          AND NOT EXISTS (
+            SELECT 1 FROM charges ch2 WHERE ch2.customer_id = ch.customer_id
+              AND ch2.status = 'paid' AND ch2.paid_at >= ch.created_at)
+      `
+      for (const r of pix as any[]) {
+        itens.push({
+          tipo: 'pix_nao_pago', em: new Date(r.created_at).toISOString(),
+          email: r.email ? String(r.email).toLowerCase() : null,
+          customerId: r.cliente ? String(r.cliente) : null,
+          valorCents: Number(r.valor || 0), detalhe: null,
+        })
+      }
+    }
+
+    itens.sort((x, y) => x.em.localeCompare(y.em))
+    const totais: Record<string, number> = {}
+    for (const i of itens) totais[i.tipo] = (totais[i.tipo] ?? 0) + 1
+    return { desde: desde.toISOString(), ate: ate.toISOString(), limitePix: limitePix.toISOString(), totais, itens }
+  }
+
   @Get('webhook-events')
   @ApiOperation({ summary: 'Últimos eventos de webhook recebidos' })
   async getWebhookEvents(
