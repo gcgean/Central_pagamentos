@@ -6,8 +6,10 @@ import { createHash, randomBytes, randomInt } from 'crypto'
 import { DATABASE_CONNECTION } from '../../shared/database/database.module'
 
 // Verificação em duas etapas do painel (16/11/2026), no mesmo modelo do
-// NoSigilo: código de 6 dígitos por e-mail, 10 minutos, 5 tentativas;
-// "confiar neste aparelho" dispensa o código por 30 dias naquele navegador.
+// NoSigilo: código de 6 dígitos por e-mail, 10 minutos, 5 tentativas.
+// Desde 13/12/2026 o painel usa o aplicativo autenticador em todo login
+// (ver auth.controller.ts); o código por e-mail ficou só para confirmar a
+// pessoa antes de cadastrar o celular, e "confiar neste aparelho" deixou de valer.
 const CODIGO_MINUTOS = 10
 const CODIGO_TENTATIVAS = 5
 const APARELHO_DIAS = 30
@@ -80,6 +82,31 @@ export class TwoFactorService {
     if (!linha) return false
     this.sql`UPDATE integrations SET last_used_at = NOW() WHERE id = ${linha.id}`.catch(() => {})
     return true
+  }
+
+  // Aplicativo autenticador: cinco códigos errados seguidos travam o admin por
+  // 15 minutos (além do limite por IP do Throttle). Na memória do processo:
+  // um restart zera, o que não abre brecha real com 1 em 1.000.000 por tentativa.
+  private readonly errosTotp = new Map<string, { n: number; ate: number }>()
+
+  totpTravado(adminId: string) {
+    const e = this.errosTotp.get(adminId)
+    return !!e && e.n >= 5 && e.ate > Date.now()
+  }
+
+  totpErrou(adminId: string) {
+    const e = this.errosTotp.get(adminId)
+    const n = e && e.ate > Date.now() ? e.n + 1 : 1
+    this.errosTotp.set(adminId, { n, ate: Date.now() + 15 * 60_000 })
+  }
+
+  totpAcertou(adminId: string) {
+    this.errosTotp.delete(adminId)
+  }
+
+  /** Com o autenticador ligado, "confiar neste aparelho" não vale mais: tudo revogado. */
+  async revogarAparelhos(adminId: string) {
+    await this.sql`UPDATE admin_trusted_devices SET revoked_at = NOW() WHERE admin_id = ${adminId} AND revoked_at IS NULL`
   }
 
   async aparelhoConfiavel(adminId: string, deviceToken?: string): Promise<boolean> {

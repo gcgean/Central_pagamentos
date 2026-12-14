@@ -1,6 +1,7 @@
 import {
   Controller, Post, Body, HttpCode, HttpStatus, UnauthorizedException,
-  Inject, UseGuards, Req, Patch, BadRequestException, ServiceUnavailableException
+  Inject, UseGuards, Req, Patch, BadRequestException, ServiceUnavailableException,
+  ConflictException, HttpException, InternalServerErrorException, Logger
 } from '@nestjs/common'
 import { ApiTags, ApiOperation, ApiProperty, ApiBearerAuth } from '@nestjs/swagger'
 import { JwtService } from '@nestjs/jwt'
@@ -11,6 +12,10 @@ import { DATABASE_CONNECTION } from '../../shared/database/database.module'
 import type { Sql } from 'postgres'
 import { AdminJwtGuard } from '../../shared/guards/admin-jwt.guard'
 import { TwoFactorService, MENSAGEM_DO_MOTIVO, mascararEmail } from './two-factor.service'
+import {
+  cifrarSegredo, conferirCodigo, decifrarSegredo, enderecoOtpauth, hashRecuperacao,
+  normalizarRecuperacao, novoSegredo, novosCodigosDeRecuperacao,
+} from './totp'
 
 class LoginDto {
   @ApiProperty({ example: 'admin@hub.local' })
@@ -41,6 +46,27 @@ class LoginCodeDto {
   trustDevice?: boolean
 }
 
+class TotpLoginDto {
+  @IsString()
+  @MaxLength(2000)
+  challengeId: string
+
+  // 6 números do app ou um código de recuperação (xxxxx-xxxxx).
+  @IsString()
+  @MinLength(6)
+  @MaxLength(20)
+  code: string
+}
+
+class TotpSetupDto {
+  @IsString()
+  @MaxLength(4000)
+  setupToken: string
+
+  @Matches(/^\d{6}$/, { message: 'Digite os 6 números do aplicativo.' })
+  code: string
+}
+
 class ResendCodeDto {
   @IsUUID()
   challengeId: string
@@ -66,6 +92,7 @@ import { ThrottlerGuard, Throttle } from '@nestjs/throttler'
 @Controller({ path: 'auth', version: '1' })
 @UseGuards(ThrottlerGuard)
 export class AuthController {
+  private readonly logger = new Logger(AuthController.name)
 
   constructor(
     @Inject(DATABASE_CONNECTION) private readonly sql: Sql,
@@ -80,7 +107,8 @@ export class AuthController {
   @ApiOperation({ summary: 'Login do painel administrativo' })
   async login(@Body() dto: LoginDto, @Req() req: any) {
     const [admin] = await this.sql`
-      SELECT id, name, email, password_hash, role, is_active, must_change_password
+      SELECT id, name, email, password_hash, role, is_active, must_change_password,
+             (totp_activated_at IS NOT NULL AND totp_secret IS NOT NULL) AS com_autenticador
       FROM admins
       WHERE email = ${dto.email}
     `
@@ -94,19 +122,28 @@ export class AuthController {
       throw new UnauthorizedException('Credenciais inválidas')
     }
 
-    // Verificação em duas etapas: aparelho que ainda não é de confiança recebe
-    // um código por e-mail antes do token.
+    // Sistema satélite (NoSigilo, SISLOTE) entra com senha + X-API-Key da
+    // integração e recebe o token direto, como sempre: não tem celular.
+    // Pessoa no painel: aplicativo autenticador em todo login, sem "confiar
+    // neste aparelho" (o Hub controla todos os recebimentos).
     if (
       this.twoFactor.ativa() &&
-      !(await this.twoFactor.chaveDeIntegracaoValida(req?.headers?.['x-api-key'])) &&
-      !(await this.twoFactor.aparelhoConfiavel(admin.id, dto.deviceToken))
+      !(await this.twoFactor.chaveDeIntegracaoValida(req?.headers?.['x-api-key']))
     ) {
+      if (admin.com_autenticador) {
+        const challengeId = this.jwt.sign({ sub: admin.id, type: 'totp_login' }, { expiresIn: '5m' })
+        return { requires2fa: true, method: 'totp', challengeId }
+      }
+      // Ainda sem autenticador: primeiro o código do e-mail (mesmo em aparelho
+      // de confiança), depois cadastra o celular. A senha sozinha não basta
+      // para cadastrar um celular na conta.
       const desafio = await this.twoFactor.criarDesafio(admin as any)
       if ('erro' in desafio) {
         throw new ServiceUnavailableException('Não foi possível enviar o código agora. Tente de novo em instantes.')
       }
       return {
         requires2fa: true,
+        method: 'email',
         challengeId: desafio.id,
         emailMasked: mascararEmail(String(admin.email)),
         ...(desafio.previewCode ? { previewCode: desafio.previewCode } : {}),
@@ -127,16 +164,136 @@ export class AuthController {
     if (!r.ok) throw new BadRequestException(MENSAGEM_DO_MOTIVO[r.motivo])
 
     const [admin] = await this.sql`
-      SELECT id, name, email, role, is_active, must_change_password FROM admins WHERE id = ${r.adminId}
+      SELECT id, name, email, role, is_active, must_change_password, totp_activated_at
+      FROM admins WHERE id = ${r.adminId}
     `
     if (!admin || !admin.is_active) throw new UnauthorizedException('Credenciais inválidas')
 
-    const ua = String(req.headers?.['user-agent'] || '')
-    const ip = String(req.ip || '')
-    const deviceToken = dto.trustDevice ? await this.twoFactor.confiarNoAparelho(admin.id, ua, ip) : undefined
-    this.twoFactor.avisarNovoAparelho(String(admin.email), ua, ip)
+    // O código do e-mail confirmou que é a pessoa; agora cadastra o aplicativo
+    // autenticador. Não entra sem isso nem vira aparelho de confiança.
+    if (admin.totp_activated_at) throw new ConflictException('Volte e entre de novo com a senha.')
+    return this.novaConfiguracaoTotp(admin)
+  }
 
-    return { ...(await this.concluirLogin(admin)), ...(deviceToken ? { deviceToken } : {}) }
+  // O segredo novo viaja dentro do próprio token de configuração (cifrado e
+  // assinado), então nada fica gravado até o primeiro código do app bater.
+  private novaConfiguracaoTotp(admin: any) {
+    const segredo = novoSegredo()
+    const setupToken = this.jwt.sign(
+      { sub: admin.id, type: 'totp_setup', s: cifrarSegredo(segredo, this.config.getOrThrow('JWT_SECRET')) },
+      { expiresIn: '15m' },
+    )
+    return { requiresTotpSetup: true, setupToken, secret: segredo, otpauthUrl: enderecoOtpauth(segredo, String(admin.email)) }
+  }
+
+  private lerDesafioTotp(token: string, type: 'totp_login' | 'totp_setup'): any {
+    try {
+      const d: any = this.jwt.verify(token, { secret: this.config.getOrThrow('JWT_SECRET') })
+      return d?.type === type && typeof d.sub === 'string' ? d : null
+    } catch {
+      return null
+    }
+  }
+
+  // Login do painel, segundo passo: código do app ou um código de recuperação.
+  @Post('login/totp')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @ApiOperation({ summary: 'Login do painel: confirma o código do aplicativo autenticador' })
+  async loginTotp(@Body() dto: TotpLoginDto, @Req() req: any) {
+    // 400 e não 401: o painel trata 401 como sessão vencida e recarrega a página.
+    const desafio = this.lerDesafioTotp(dto.challengeId, 'totp_login')
+    if (!desafio) throw new BadRequestException('Passou do tempo. Volte e entre de novo com a senha.')
+    const adminId = String(desafio.sub)
+    if (this.twoFactor.totpTravado(adminId)) {
+      throw new HttpException('Muitos códigos errados. Espere 15 minutos.', HttpStatus.TOO_MANY_REQUESTS)
+    }
+    const [admin] = await this.sql`
+      SELECT id, name, email, role, is_active, must_change_password, totp_secret, totp_activated_at
+      FROM admins WHERE id = ${adminId}
+    `
+    if (!admin || !admin.is_active || !admin.totp_secret || !admin.totp_activated_at) {
+      throw new BadRequestException('Volte e entre de novo com a senha.')
+    }
+    const segredo = decifrarSegredo(String(admin.totp_secret), this.config.getOrThrow('JWT_SECRET'))
+    if (!segredo) throw new InternalServerErrorException('Não foi possível conferir o código. Fale com o suporte técnico.')
+
+    const codigo = dto.code.replace(/\s/g, '')
+    let aceito = false
+    let usouRecuperacao = false
+    if (/^\d{6}$/.test(codigo)) {
+      const passo = conferirCodigo(segredo, codigo)
+      // O mesmo código (mesmo passo de 30 s) não vale duas vezes, nem em dois envios simultâneos.
+      if (passo !== null) {
+        const [ok] = await this.sql`
+          UPDATE admins SET totp_last_step = ${passo} WHERE id = ${adminId} AND totp_last_step < ${passo} RETURNING id
+        `
+        aceito = !!ok
+      }
+    } else if (normalizarRecuperacao(codigo).length === 10) {
+      const h = hashRecuperacao(codigo)
+      const [ok] = await this.sql`
+        UPDATE admins SET totp_recovery_hashes = array_remove(totp_recovery_hashes, ${h})
+        WHERE id = ${adminId} AND ${h} = ANY(totp_recovery_hashes) RETURNING id
+      `
+      aceito = usouRecuperacao = !!ok
+    }
+    if (!aceito) {
+      this.twoFactor.totpErrou(adminId)
+      throw new BadRequestException('Código incorreto. Confira o aplicativo e tente de novo.')
+    }
+    this.twoFactor.totpAcertou(adminId)
+    if (usouRecuperacao) this.logger.warn(`Login do painel com código de recuperação: admin ${adminId}`)
+    this.twoFactor.avisarNovoAparelho(String(admin.email), String(req.headers?.['user-agent'] || ''), String(req.ip || ''))
+    return this.concluirLogin(admin)
+  }
+
+  // Primeira configuração, no próprio login: confere o primeiro código do app,
+  // liga o autenticador, revoga os aparelhos de confiança e devolve os códigos
+  // de recuperação (mostrados uma única vez).
+  @Post('login/totp-setup')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @ApiOperation({ summary: 'Login do painel: cadastra o aplicativo autenticador' })
+  async loginTotpSetup(@Body() dto: TotpSetupDto, @Req() req: any) {
+    const desafio = this.lerDesafioTotp(dto.setupToken, 'totp_setup')
+    if (!desafio) throw new BadRequestException('Passou do tempo. Volte e entre de novo com a senha.')
+    const adminId = String(desafio.sub)
+    if (this.twoFactor.totpTravado(adminId)) {
+      throw new HttpException('Muitos códigos errados. Espere 15 minutos.', HttpStatus.TOO_MANY_REQUESTS)
+    }
+    const jwtSecret = this.config.getOrThrow('JWT_SECRET')
+    const segredo = decifrarSegredo(String(desafio.s || ''), jwtSecret)
+    const [admin] = await this.sql`
+      SELECT id, name, email, role, is_active, must_change_password, totp_activated_at FROM admins WHERE id = ${adminId}
+    `
+    if (!segredo || !admin || !admin.is_active) throw new BadRequestException('Volte e entre de novo com a senha.')
+    if (admin.totp_activated_at) throw new ConflictException('O autenticador já está ativo. Volte e entre de novo.')
+
+    const passo = conferirCodigo(segredo, dto.code)
+    if (passo === null) {
+      this.twoFactor.totpErrou(adminId)
+      throw new BadRequestException('Código incorreto. Confira se o relógio do celular está certo e tente de novo.')
+    }
+    this.twoFactor.totpAcertou(adminId)
+
+    const recuperacao = novosCodigosDeRecuperacao()
+    // Só liga se ainda não estava ligado: duas abas configurando ao mesmo tempo não passam as duas.
+    const [ligado] = await this.sql`
+      UPDATE admins SET
+        totp_secret = ${cifrarSegredo(segredo, jwtSecret)},
+        totp_activated_at = NOW(),
+        totp_last_step = ${passo},
+        totp_recovery_hashes = ${this.sql.array(recuperacao.map(hashRecuperacao))},
+        updated_at = NOW()
+      WHERE id = ${adminId} AND totp_activated_at IS NULL
+      RETURNING id
+    `
+    if (!ligado) throw new ConflictException('O autenticador já está ativo. Volte e entre de novo.')
+    await this.twoFactor.revogarAparelhos(adminId)
+    this.logger.log(`Aplicativo autenticador ativado: admin ${adminId}`)
+    this.twoFactor.avisarNovoAparelho(String(admin.email), String(req.headers?.['user-agent'] || ''), String(req.ip || ''))
+    return { ...(await this.concluirLogin(admin)), recoveryCodes: recuperacao }
   }
 
   // Reenviar o código (no máximo um por minuto).

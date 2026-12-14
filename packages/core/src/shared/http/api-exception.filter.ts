@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common'
+import { ThrottlerException } from '@nestjs/throttler'
 
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
@@ -49,7 +50,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
         `HTTP_${status}`
     }
 
-    if (status === HttpStatus.TOO_MANY_REQUESTS) {
+    // Só o limite por minuto ganha o texto padrão; trava com mensagem própria
+    // (ex.: autenticador do painel, 15 minutos) mantém a dela.
+    if (status === HttpStatus.TOO_MANY_REQUESTS && exception instanceof ThrottlerException) {
       message = 'Limite de requisições excedido. Aguarde alguns segundos e tente novamente.'
     }
 
