@@ -4,13 +4,14 @@ import { AsaasGateway } from './gateways/asaas.gateway'
 import { MercadoPagoGateway } from './gateways/mercadopago.gateway'
 import { LivePixGateway } from './gateways/livepix.gateway'
 import { StripeGateway } from './gateways/stripe.gateway'
+import { CoraGateway, CoraInvoice, CORA_MIN_AMOUNT } from './gateways/cora.gateway'
 import { PaymentsRepository } from './payments.repository'
 import { CustomersService } from '../customers/customers.service'
 import { PlansService } from '../plans/plans.service'
 import { ProductsService } from '../products/products.service'
 import { SettingsService } from '../settings/settings.service'
 import dayjs from 'dayjs'
-import { cleanDocument, validateDocument } from '../../shared/utils/document.util'
+import { buildSyntheticDocument, cleanDocument, validateDocument } from '../../shared/utils/document.util'
 
 export interface CreateCheckoutParams {
   customerId: string
@@ -41,6 +42,7 @@ export class CheckoutService {
     private readonly mp: MercadoPagoGateway,
     private readonly livepix: LivePixGateway,
     private readonly stripe: StripeGateway,
+    private readonly cora: CoraGateway,
     private readonly repo: PaymentsRepository,
     private readonly customers: CustomersService,
     private readonly plans: PlansService,
@@ -79,6 +81,10 @@ export class CheckoutService {
 
     if (activeGateway === 'stripe') {
       return this.createStripeCheckout(params, plan, product, customer, gwConfig)
+    }
+
+    if (activeGateway === 'cora') {
+      return this.createCoraCheckout(params, plan, product, customer, gwConfig)
     }
 
     return this.createAsaasCheckout(params, plan, product, customer)
@@ -466,6 +472,120 @@ export class CheckoutService {
       amount:           plan.amount,
       currency:         plan.currency,
       dueDate,
+    }
+  }
+
+  // ── Cora (PIX direto, com QR Code e copia e cola) ─────────────────────────
+
+  private async createCoraCheckout(
+    params: CreateCheckoutParams,
+    plan: any,
+    product: any,
+    customer: any,
+    gwConfig: Awaited<ReturnType<SettingsService['getGatewayConfig']>>,
+  ) {
+    if (!gwConfig.cora.isConfigured) {
+      throw new BadRequestException('Cora não configurada. Acesse Configurações → Cora.')
+    }
+    if (params.billingType !== 'PIX') {
+      throw new BadRequestException('A Cora atende apenas PIX. Escolha outro gateway para este método.')
+    }
+    const currency = String(plan.currency ?? 'BRL').trim()
+    if (currency !== 'BRL') {
+      throw new BadRequestException('A Cora só recebe em reais (BRL).')
+    }
+    if (plan.amount < CORA_MIN_AMOUNT) {
+      throw new BadRequestException('O valor mínimo do PIX pela Cora é R$ 5,00.')
+    }
+
+    const payer = this.resolvePayerData(customer, 'PIX', params.payerName, params.payerDocument)
+    this.assertRealDocument(payer.document, customer.email)
+
+    // A fatura vem antes da chamada à Cora: se faltar, não sobra PIX pagável
+    // lá fora sem cobrança correspondente aqui.
+    const invoice = await this.repo.findInvoiceByOrigin(params.originType, params.originId)
+    if (!invoice) throw new BadRequestException('Fatura da cobrança não encontrada.')
+
+    this.cora.setCredentials(gwConfig.cora.environment, gwConfig.cora.clientId)
+
+    const respond = (charge: any, remote: CoraInvoice, qrCode: string | null) => ({
+      chargeId:         charge.id,
+      externalChargeId: remote.id,
+      status:           charge.status,
+      checkoutUrl:      null,
+      pixCode:          remote.pix?.emv ?? null,
+      pixQrCode:        qrCode,
+      pixPayload:       remote.pix?.emv ?? null,
+      boletoUrl:        null,
+      amount:           plan.amount,
+      currency,
+      dueDate,
+    })
+    const dueDate = dayjs().add(3, 'day').format('YYYY-MM-DD')
+
+    // Clicou de novo no mesmo pagamento: devolve o mesmo PIX. Se ele já consta
+    // pago, também — gerar outro faria o cliente pagar duas vezes.
+    const reusable = await this.repo.findReusablePendingPix(
+      params.originType, params.originId, 'cora', plan.amount, 30,
+    )
+    if (reusable) {
+      const remote = await this.cora.getInvoice(reusable.external_charge_id)
+      if (['OPEN', 'IN_PAYMENT', 'PAID'].includes(remote.status) && remote.pix?.emv) {
+        this.logger.log(`Reaproveitando PIX Cora pendente ${reusable.id}`)
+        return respond(reusable, remote, reusable.pix_qr_code ?? null)
+      }
+    }
+
+    const remote = await this.cora.createPixInvoice({
+      amount: plan.amount,
+      description: `${product.name} — ${plan.name}`,
+      dueDate,
+      payerName: payer.name,
+      payerDocument: payer.document,
+      payerEmail: customer.email,
+      externalReference: `${params.originType}:${params.originId}`,
+    })
+    if (!remote?.id || !remote.pix?.emv) {
+      this.logger.error(`Cora não devolveu o código PIX (cobrança ${remote?.id ?? 'sem id'}, status ${remote?.status})`)
+      throw new BadRequestException('A Cora não gerou o código PIX. Confira se a conta tem uma chave Pix cadastrada.')
+    }
+    const qrCode = await this.cora.getQrCodeBase64(remote)
+
+    const localCharge = await this.repo.createCharge({
+      invoiceId:        invoice.id,
+      customerId:       params.customerId,
+      amount:           plan.amount,
+      currency,
+      paymentMethod:    'pix',
+      gatewayName:      'cora',
+      externalChargeId: remote.id,
+      pixQrCode:        qrCode ?? undefined,
+      pixExpiresAt:     dayjs().add(3, 'day').endOf('day').toDate(),
+      installmentCount: 1,
+      attemptNumber:    1,
+      maxAttempts:      3,
+    })
+    this.logger.log(`Checkout Cora criado: charge ${localCharge.id} → Cora ${remote.id}`)
+
+    await this.persistCheckoutPayerDocument(params.customerId, payer)
+    return respond(localCharge, remote, qrCode)
+  }
+
+  /**
+   * Cliente sem CPF tem no cadastro um número gerado a partir do e-mail, que por
+   * acaso pode passar na conta dos dígitos. Ele nunca pode ir para um banco.
+   */
+  private assertRealDocument(document: string, email: string): void {
+    const type = document.length === 14 ? 'PJ' : 'PF'
+    const base = String(email ?? '').trim().toLowerCase()
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (buildSyntheticDocument(base, type, attempt) === document) {
+        throw new UnprocessableEntityException({
+          code: 'PAYER_DOCUMENT_REQUIRED',
+          message: 'CPF/CNPJ válido do titular é obrigatório para gerar cobrança PIX.',
+          details: ['Informe payerDocument no checkout (11 dígitos para CPF ou 14 para CNPJ).'],
+        })
+      }
     }
   }
 

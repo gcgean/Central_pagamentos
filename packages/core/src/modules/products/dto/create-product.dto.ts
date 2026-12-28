@@ -1,4 +1,4 @@
-import { IsString, IsBoolean, IsOptional, IsEnum, IsInt, Min, MinLength, MaxLength, Matches, ValidateNested } from 'class-validator'
+import { IsString, IsBoolean, IsOptional, IsEnum, IsIn, IsInt, Min, MinLength, MaxLength, Matches, ValidateNested } from 'class-validator'
 import { Type } from 'class-transformer'
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger'
 
@@ -21,11 +21,17 @@ export enum ProductGateway {
   STRIPE      = 'stripe',
 }
 
+/** Gateways aceitos só no PIX — não valem como padrão do produto nem para cartão/boleto. */
+export const PIX_ONLY_GATEWAYS = ['cora'] as const
+
 export class GatewayRoutingDto {
-  @ApiPropertyOptional({ enum: ProductGateway, description: 'Gateway usado quando o método escolhido no checkout for PIX.' })
+  @ApiPropertyOptional({
+    enum: [...Object.values(ProductGateway), ...PIX_ONLY_GATEWAYS],
+    description: 'Gateway usado quando o método escolhido no checkout for PIX. "cora" só é aceito aqui.',
+  })
   @IsOptional()
-  @IsEnum(ProductGateway)
-  PIX?: ProductGateway
+  @IsIn([...Object.values(ProductGateway), ...PIX_ONLY_GATEWAYS])
+  PIX?: ProductGateway | (typeof PIX_ONLY_GATEWAYS)[number]
 
   @ApiPropertyOptional({ enum: ProductGateway, description: 'Gateway usado quando o método escolhido no checkout for Cartão de Crédito.' })
   @IsOptional()

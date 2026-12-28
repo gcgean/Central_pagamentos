@@ -9,6 +9,7 @@
  *
  *   - asaas        exige em todos os métodos (a API recusa cliente sem cpfCnpj)
  *   - mercadopago  exige no PIX (payer.identification é obrigatório)
+ *   - cora         exige no PIX (customer.document é obrigatório)
  *   - boleto       exige sempre, em qualquer gateway: o documento do sacado é
  *                  parte do próprio título bancário
  *   - livepix      não coleta documento (checkout hospedado, sem campo)
@@ -40,6 +41,6 @@ export function gatewayRequiresPayerDocument(
 
   const gateway = String(gatewayName ?? '').toLowerCase()
   if (gateway === 'asaas') return true
-  if (gateway === 'mercadopago') return method === 'PIX'
+  if (gateway === 'mercadopago' || gateway === 'cora') return method === 'PIX'
   return false
 }

@@ -53,6 +53,9 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       REDIS_URL: redis://redis:6379
       CORS_ORIGINS: https://pagamentos.baselider.com.br
+    volumes:
+      # Certificado e chave da Cora (stage/ e production/). Fora do git.
+      - ./secrets/cora:/run/secrets/cora:ro
     ports:
       - '127.0.0.1:3005:3005'
     networks:

@@ -1,0 +1,143 @@
+'use client'
+import { useEffect, useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { CheckCircle2, Link2, QrCode, TestTube2, XCircle } from 'lucide-react'
+import { api } from '@/lib/api'
+import { Button } from '@/components/ui/Button'
+import { Card, CardBody, CardHeader } from '@/components/ui/Card'
+import { Input } from '@/components/ui/Input'
+
+type Environment = 'stage' | 'production'
+
+export interface CoraConfig {
+  environment: Environment
+  clientId: string
+  certificatePresent: boolean
+  isConfigured: boolean
+}
+
+/**
+ * Fica fora do formulário de "gateway ativo": a Cora só faz PIX, então é
+ * escolhida em cada produto. Aqui só entram o ambiente e o Client ID — o
+ * certificado e a chave privada nunca passam pelo navegador.
+ */
+export function CoraSettings({ config }: { config?: CoraConfig }) {
+  const queryClient = useQueryClient()
+  const [environment, setEnvironment] = useState<Environment>(config?.environment ?? 'stage')
+  const [clientId, setClientId] = useState(config?.clientId ?? '')
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null)
+
+  useEffect(() => {
+    if (!config) return
+    setEnvironment(config.environment)
+    setClientId(config.clientId)
+  }, [config?.environment, config?.clientId])
+
+  const changed = environment !== config?.environment || clientId.trim() !== (config?.clientId ?? '')
+  const onError = (err: any) => {
+    setResult({ ok: false, message: err?.response?.data?.message ?? 'Não foi possível falar com o Hub. Tente de novo.' })
+  }
+
+  const save = useMutation({
+    mutationFn: async () => (await api.put('/settings/gateway', { cora: { environment, clientId: clientId.trim() } })).data,
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['settings-gateway'], updated)
+      setResult({ ok: true, message: 'Dados da Cora salvos.' })
+    },
+    onError,
+  })
+  const test = useMutation({
+    mutationFn: async () => (await api.post('/settings/gateway/test', { gateway: 'cora' })).data,
+    onSuccess: setResult,
+    onError,
+  })
+  const webhook = useMutation({
+    mutationFn: async () => (await api.post('/settings/gateway/cora/webhook')).data,
+    onSuccess: setResult,
+    onError,
+  })
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <QrCode size={16} className="text-pink-600" />
+          <h3 className="text-sm font-semibold text-gray-900">Cora (só PIX)</h3>
+          {config?.isConfigured && (
+            <span className="ml-auto flex items-center gap-1 text-xs font-medium text-green-700">
+              <CheckCircle2 size={12} /> Configurada
+            </span>
+          )}
+        </div>
+      </CardHeader>
+      <CardBody>
+        <div className="space-y-4">
+          <p className="text-sm text-gray-600">
+            Para usar, escolha <strong>Cora</strong> no método PIX de cada produto. Exige CPF ou CNPJ de quem paga e valor a
+            partir de R$ 5,00. Devolução só pelo aplicativo da Cora.
+          </p>
+
+          <fieldset>
+            <legend className="text-sm font-medium text-gray-700 mb-1">Ambiente</legend>
+            <div className="flex gap-4">
+              {([['stage', 'Teste'], ['production', 'Produção']] as const).map(([value, label]) => (
+                <label key={value} className="flex items-center gap-2 text-sm text-gray-700">
+                  <input
+                    type="radio"
+                    name="cora-environment"
+                    checked={environment === value}
+                    onChange={() => setEnvironment(value)}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          <Input
+            id="cora-client-id"
+            label="Client ID"
+            placeholder="int-..."
+            autoComplete="off"
+            value={clientId}
+            onChange={(e) => setClientId(e.target.value)}
+          />
+
+          <div className={`flex items-center gap-2 text-sm ${config?.certificatePresent ? 'text-green-700' : 'text-amber-700'}`}>
+            {config?.certificatePresent ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+            {config?.certificatePresent
+              ? 'Certificado e chave encontrados no servidor'
+              : 'Certificado e chave ainda não estão no servidor'}
+          </div>
+
+          {result && (
+            <div
+              role="status"
+              className={`flex items-center gap-2 p-3 rounded-lg border text-sm ${
+                result.ok ? 'bg-green-50 border-green-200 text-green-800' : 'bg-red-50 border-red-200 text-red-800'
+              }`}
+            >
+              {result.ok ? <CheckCircle2 size={14} className="flex-shrink-0" /> : <XCircle size={14} className="flex-shrink-0" />}
+              <p>{result.message}</p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-gray-100">
+            <Button type="button" variant="outline" size="sm" onClick={() => test.mutate()} loading={test.isPending}
+              disabled={changed || !config?.isConfigured}>
+              <TestTube2 size={14} /> Testar conexão
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => webhook.mutate()} loading={webhook.isPending}
+              disabled={changed || !config?.isConfigured}>
+              <Link2 size={14} /> Registrar aviso de pagamento
+            </Button>
+            <Button type="button" size="sm" className="ml-auto" onClick={() => save.mutate()} loading={save.isPending}
+              disabled={!changed || !clientId.trim()}>
+              Salvar Cora
+            </Button>
+          </div>
+        </div>
+      </CardBody>
+    </Card>
+  )
+}

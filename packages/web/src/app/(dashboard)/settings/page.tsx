@@ -9,6 +9,7 @@ import { Card, CardHeader, CardBody } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Spinner } from '@/components/ui/Spinner'
+import { CoraSettings, type CoraConfig } from '@/components/payments/CoraSettings'
 import {
   Settings, CreditCard, CheckCircle2, XCircle,
   Eye, EyeOff, Zap, TestTube2, AlertCircle, Radio, Link2, Layers,
@@ -24,6 +25,7 @@ interface GatewayConfig {
   asaas: { apiKey: string; isConfigured: boolean }
   livepix: { clientId: string; clientSecret: string; scope: string; isConfigured: boolean }
   stripe: { secretKey: string; publishableKey: string; webhookSecret: string; isConfigured: boolean }
+  cora?: CoraConfig
 }
 
 const schema = z.object({
@@ -782,6 +784,8 @@ export default function SettingsPage() {
           </Button>
         </div>
       </form>
+
+      <CoraSettings config={config?.cora} />
     </div>
   )
 }

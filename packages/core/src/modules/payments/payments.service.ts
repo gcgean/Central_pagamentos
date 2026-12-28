@@ -3,6 +3,7 @@ import { AsaasGateway } from './gateways/asaas.gateway'
 import { MercadoPagoGateway } from './gateways/mercadopago.gateway'
 import { LivePixGateway } from './gateways/livepix.gateway'
 import { StripeGateway } from './gateways/stripe.gateway'
+import { CoraGateway, CoraInvoice } from './gateways/cora.gateway'
 import { PaymentsRepository } from './payments.repository'
 import { SettingsService } from '../settings/settings.service'
 import { InvoicesService } from '../invoices/invoices.service'
@@ -17,6 +18,7 @@ export class PaymentsService {
     private readonly mp: MercadoPagoGateway,
     private readonly livepix: LivePixGateway,
     private readonly stripe: StripeGateway,
+    private readonly cora: CoraGateway,
     private readonly settings: SettingsService,
     private readonly repo: PaymentsRepository,
     private readonly invoices: InvoicesService,
@@ -39,6 +41,10 @@ export class PaymentsService {
       const cfg = await this.settings.getGatewayConfig()
       this.stripe.setCredentials(cfg.stripe.secretKey, cfg.stripe.webhookSecret)
       await this.stripe.refundPayment(externalChargeId, value)
+    } else if (gateway === 'cora') {
+      throw new BadRequestException(
+        'A API da Cora não disponibiliza estorno. Faça a devolução do Pix pelo aplicativo ou pelo Cora Web.',
+      )
     } else {
       await this.asaas.refundPayment(externalChargeId, value)
     }
@@ -62,6 +68,9 @@ export class PaymentsService {
       const cfg = await this.settings.getGatewayConfig()
       this.stripe.setCredentials(cfg.stripe.secretKey, cfg.stripe.webhookSecret)
       await this.stripe.cancelCharge(externalChargeId)
+    } else if (gateway === 'cora') {
+      await this.useCora()
+      await this.cora.cancelInvoice(externalChargeId)
     } else {
       await this.asaas.cancelCharge(externalChargeId)
     }
@@ -142,6 +151,10 @@ export class PaymentsService {
       const cfg = await this.settings.getGatewayConfig()
       this.stripe.setCredentials(cfg.stripe.secretKey, cfg.stripe.webhookSecret)
       return this.stripe.getCheckoutSession(externalChargeId)
+    }
+    if (gateway === 'cora') {
+      await this.useCora()
+      return this.cora.getInvoice(externalChargeId)
     }
     return this.asaas.getCharge(externalChargeId)
   }
@@ -421,6 +434,106 @@ export class PaymentsService {
   }
 
   private livePixUltimoResumoEmMs = 0
+
+  // ── Cora: confirmação de PIX ────────────────────────────────────────────────
+  //
+  // O aviso da Cora chega sem corpo e sem assinatura: qualquer um pode imitar.
+  // Por isso o webhook e a varredura passam os dois por aqui, e só a consulta à
+  // própria Cora, com o valor conferido, libera alguma coisa.
+
+  private readonly coraEmAndamento = new Map<string, Promise<'paid' | 'failed' | 'pending'>>()
+
+  /**
+   * `retry` é a nova tentativa do webhook: refaz a liberação mesmo com a cobrança
+   * já marcada como paga, porque a tentativa anterior pode ter parado no meio.
+   */
+  confirmCoraCharge(externalChargeId: string, retry = false): Promise<'paid' | 'failed' | 'pending'> {
+    // Webhook e varredura podem chegar juntos na mesma cobrança: o segundo espera
+    // o resultado do primeiro em vez de registrar o pagamento de novo.
+    const running = this.coraEmAndamento.get(externalChargeId)
+    if (running) return running
+    const task = this.confirmCoraChargeNow(externalChargeId, retry)
+      .finally(() => this.coraEmAndamento.delete(externalChargeId))
+    this.coraEmAndamento.set(externalChargeId, task)
+    return task
+  }
+
+  private async confirmCoraChargeNow(
+    externalChargeId: string,
+    retry: boolean,
+  ): Promise<'paid' | 'failed' | 'pending'> {
+    // Primeiro o banco local: aviso de cobrança desconhecida não gera chamada à Cora.
+    const charge = await this.repo.findChargeByExternalId('cora', externalChargeId)
+    if (!charge) {
+      this.logger.warn(`Cora: cobrança ${externalChargeId} não existe no Hub — aviso ignorado`)
+      return 'pending'
+    }
+    if (charge.status === 'refunded') return 'pending'
+    if (charge.status === 'paid' && !retry) return 'paid'
+
+    await this.useCora()
+    const invoice = await this.cora.getInvoice(externalChargeId)
+
+    if (invoice.status === 'PAID') {
+      if (invoice.id !== externalChargeId || !(Number(invoice.total_paid) >= Number(charge.amount))) {
+        this.logger.error(
+          `Cora: cobrança ${externalChargeId} consta paga com valor divergente (recebido ${invoice.total_paid}, esperado ${charge.amount}) — não liberada`,
+        )
+        return 'pending'
+      }
+      await this.invoices.markPaid(externalChargeId, this.coraPaymentRecord(invoice))
+      return 'paid'
+    }
+    if (invoice.status === 'CANCELLED' && charge.status === 'pending') {
+      await this.invoices.markFailed(externalChargeId, 'cora_cancelled')
+      return 'failed'
+    }
+    return 'pending'
+  }
+
+  /** O que fica guardado do pagamento: sem nome nem documento do pagador. */
+  private coraPaymentRecord(invoice: CoraInvoice) {
+    return {
+      id: invoice.id,
+      status: invoice.status,
+      code: invoice.code ?? null,
+      total_amount: invoice.total_amount,
+      total_paid: invoice.total_paid,
+      occurrence_date: invoice.occurrence_date ?? null,
+    }
+  }
+
+  async syncPendingCoraChargesBatchThrottled(
+    limit = 20,
+    delayMs = 350,
+    maxAgeHours = 96,
+  ): Promise<{ scanned: number; paid: number; failed: number }> {
+    const cfg = await this.settings.getGatewayConfig()
+    if (!cfg.cora.isConfigured) return { scanned: 0, paid: 0, failed: 0 }
+
+    const pending = await this.repo.listPendingCoraCharges(limit, maxAgeHours)
+    let paid = 0
+    let failed = 0
+    for (let index = 0; index < pending.length; index++) {
+      const charge = pending[index]
+      try {
+        const result = await this.confirmCoraCharge(charge.externalChargeId)
+        if (result === 'paid') paid++
+        if (result === 'failed') failed++
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'erro desconhecido'
+        this.logger.warn(`Falha ao sincronizar cobrança Cora pendente ${charge.id}: ${message}`)
+      }
+      await this.repo.touchCharge(charge.id)
+      if (delayMs > 0 && index < pending.length - 1) await this.sleep(delayMs)
+    }
+    return { scanned: pending.length, paid, failed }
+  }
+
+  private async useCora(): Promise<void> {
+    const { cora } = await this.settings.getGatewayConfig()
+    this.cora.setCredentials(cora.environment, cora.clientId)
+  }
 
   private async sleep(ms: number): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, ms))

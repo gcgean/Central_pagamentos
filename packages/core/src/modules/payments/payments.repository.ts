@@ -98,6 +98,36 @@ export class PaymentsRepository {
     return rows[0] ?? null
   }
 
+  /**
+   * PIX pendente recente da mesma origem, do mesmo valor. Diferente do método
+   * acima, serve a gateways sem link de checkout (QR Code na própria tela).
+   */
+  async findReusablePendingPix(
+    originType: string,
+    originId: string,
+    gatewayName: string,
+    amount: number,
+    maxAgeMinutes: number,
+  ) {
+    const origin = originType === 'subscription'
+      ? this.sql`i.subscription_id = ${originId}`
+      : this.sql`i.order_id = ${originId}`
+    const [row] = await this.sql`
+      SELECT c.* FROM charges c
+      JOIN invoices i ON i.id = c.invoice_id
+      WHERE ${origin}
+        AND c.gateway_name = ${gatewayName}
+        AND c.payment_method = 'pix'
+        AND c.status = 'pending'
+        AND c.amount = ${amount}
+        AND c.external_charge_id IS NOT NULL
+        AND c.created_at > NOW() - (${maxAgeMinutes} * INTERVAL '1 minute')
+      ORDER BY c.created_at DESC
+      LIMIT 1
+    `
+    return row ?? null
+  }
+
   async findChargeByExternalId(gatewayName: string, externalChargeId: string) {
     const [row] = await this.sql`
       SELECT * FROM charges
@@ -195,6 +225,37 @@ export class PaymentsRepository {
       id: row.id,
       externalChargeId: row.external_charge_id,
     }))
+  }
+
+  /**
+   * Pendentes da Cora para a rede de segurança do webhook. Aqui é uma consulta
+   * por cobrança, então a fila gira: as novas (30 min) entram sempre; as mais
+   * antigas, só 15 min depois da última conferência (touchCharge). Assim um
+   * monte de PIX abandonado não tira a vez de quem acabou de pagar.
+   */
+  async listPendingCoraCharges(limit = 20, maxAgeHours = 96): Promise<Array<{ id: string; externalChargeId: string }>> {
+    const rows = await this.sql`
+      SELECT id, external_charge_id
+      FROM charges
+      WHERE status = 'pending'
+        AND gateway_name = 'cora'
+        AND external_charge_id IS NOT NULL
+        AND created_at > NOW() - (${maxAgeHours} * INTERVAL '1 hour')
+        AND (
+          created_at > NOW() - INTERVAL '30 minutes'
+          OR updated_at < NOW() - INTERVAL '15 minutes'
+        )
+      ORDER BY (created_at > NOW() - INTERVAL '30 minutes') DESC, updated_at ASC
+      LIMIT ${limit}
+    `
+    return rows.map((row: any) => ({
+      id: row.id,
+      externalChargeId: row.external_charge_id,
+    }))
+  }
+
+  async touchCharge(id: string): Promise<void> {
+    await this.sql`UPDATE charges SET updated_at = NOW() WHERE id = ${id} AND status = 'pending'`
   }
 
   async updateChargeStatus(id: string, status: string, paidAt?: Date) {

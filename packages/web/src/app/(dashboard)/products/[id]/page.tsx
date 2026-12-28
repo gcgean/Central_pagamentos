@@ -26,7 +26,7 @@ interface Product {
   description?: string
   trialDays?: number
   gatewayName?: GatewayId | null
-  gatewayRouting?: Partial<Record<'PIX' | 'CREDIT_CARD' | 'BOLETO', GatewayId>> | null
+  gatewayRouting?: { PIX?: GatewayId | 'cora'; CREDIT_CARD?: GatewayId; BOLETO?: GatewayId } | null
   isActive: boolean
   createdAt: string
 }
@@ -62,11 +62,13 @@ const planSchema = z.object({
 type PlanFormData = z.infer<typeof planSchema>
 
 const gatewayOptionValues = ['', 'asaas', 'mercadopago', 'livepix', 'stripe'] as const
+// A Cora só faz PIX: aparece apenas nesse método.
+const pixGatewayOptionValues = [...gatewayOptionValues, 'cora'] as const
 
 const productSchema = z.object({
   trialDays: z.coerce.number().int().min(0, 'Dias de trial deve ser maior ou igual a 0'),
   gatewayName: z.enum(gatewayOptionValues).optional(),
-  gatewayRoutingPix: z.enum(gatewayOptionValues).optional(),
+  gatewayRoutingPix: z.enum(pixGatewayOptionValues).optional(),
   gatewayRoutingCard: z.enum(gatewayOptionValues).optional(),
   gatewayRoutingBoleto: z.enum(gatewayOptionValues).optional(),
 })
@@ -76,6 +78,7 @@ const gatewayLabels: Record<string, string> = {
   mercadopago: 'Mercado Pago',
   livepix: 'LivePix',
   stripe: 'Stripe',
+  cora: 'Cora',
 }
 
 type ProductFormData = z.infer<typeof productSchema>
@@ -650,6 +653,7 @@ export default function ProductDetailPage() {
                   { value: 'mercadopago', label: 'Mercado Pago' },
                   { value: 'livepix', label: 'LivePix' },
                   { value: 'stripe', label: 'Stripe' },
+                  { value: 'cora', label: 'Cora' },
                 ]}
                 {...registerProduct('gatewayRoutingPix')}
               />

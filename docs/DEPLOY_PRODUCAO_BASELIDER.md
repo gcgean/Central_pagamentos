@@ -101,6 +101,30 @@ Tokenização de cartão exige HTTPS. O domínio já precisa estar com SSL váli
 
 Sem HTTPS, o MercadoPago.js bloqueia com erro de conexão segura.
 
+## Cora (PIX)
+
+A Cora só entra em uso quando um produto tem **Cora** escolhida no método PIX. Certificado e chave privada nunca vão para o painel, o banco ou o git.
+
+1. Na pasta do projeto no servidor, crie as pastas (a API roda como o usuário 100:101):
+
+```bash
+mkdir -p secrets/cora/stage secrets/cora/production
+```
+
+2. Coloque em cada pasta os arquivos daquele ambiente, com estes nomes: `certificate.pem` e `private-key.key`.
+
+3. Restrinja a leitura à API:
+
+```bash
+chown -R 100:101 secrets/cora && chmod -R u=rX,go= secrets/cora
+```
+
+4. Recrie só a API para ela enxergar a pasta. Se trocar os arquivos depois, use "Testar conexão", que os relê.
+5. No painel, em Configurações → Cora: escolha o ambiente, informe o Client ID, salve, teste a conexão e registre o aviso de pagamento.
+6. Repita os passos 2, 3 e 5 ao passar de teste para produção: cada ambiente tem Client ID, certificado e chave próprios.
+
+O aviso da Cora não tem assinatura; por isso ele nunca libera nada sozinho. O Hub consulta a cobrança na Cora e confere o valor. Uma varredura por minuto cobre avisos perdidos (`CORA_PENDING_SYNC_ENABLED=false` desliga).
+
 ## 8) Rotina de atualização
 
 ```bash

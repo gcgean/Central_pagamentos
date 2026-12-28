@@ -1,6 +1,7 @@
 import { Injectable, OnModuleInit } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { SettingsRepository } from './settings.repository'
+import { coraCertFiles, CoraEnvironment } from '../payments/gateways/cora.gateway'
 
 export type ActiveGateway = 'mercadopago' | 'asaas' | 'livepix' | 'stripe'
 
@@ -28,6 +29,14 @@ export interface GatewayConfig {
     webhookSecret: string
     isConfigured: boolean
   }
+  // Fora de ActiveGateway de propósito: a Cora só faz PIX, então é escolhida por
+  // produto (gatewayRouting.PIX), nunca como gateway global.
+  cora: {
+    environment: CoraEnvironment
+    clientId: string
+    certificatePresent: boolean
+    isConfigured: boolean
+  }
 }
 
 export interface UpdateGatewayConfigDto {
@@ -49,6 +58,10 @@ export interface UpdateGatewayConfigDto {
     secretKey?: string
     publishableKey?: string
     webhookSecret?: string
+  }
+  cora?: {
+    environment?: CoraEnvironment
+    clientId?: string
   }
 }
 
@@ -82,6 +95,15 @@ export class SettingsService implements OnModuleInit {
     const stripePublishableKey = settings['gateway.stripe.publishable_key'] ?? this.config.get<string>('STRIPE_PUBLISHABLE_KEY', '')
     const stripeWebhookSecret  = settings['gateway.stripe.webhook_secret']  ?? this.config.get<string>('STRIPE_WEBHOOK_SECRET', '')
 
+    const coraClientId = settings['gateway.cora.client_id'] ?? this.config.get<string>('CORA_CLIENT_ID', '')
+    const coraEnvironment: CoraEnvironment =
+      (settings['gateway.cora.environment'] ?? this.config.get<string>('CORA_ENVIRONMENT', 'stage')) === 'production'
+        ? 'production'
+        : 'stage'
+    const coraCertificatePresent = coraCertFiles(
+      this.config.get<string>('CORA_CERT_DIR', '/run/secrets/cora'), coraEnvironment,
+    ).present
+
     const dbActive = settings['gateway.active']
     const activeGateway: ActiveGateway =
       dbActive === 'mercadopago' || dbActive === 'livepix' || dbActive === 'stripe' ? dbActive : 'asaas'
@@ -109,6 +131,12 @@ export class SettingsService implements OnModuleInit {
         publishableKey: stripePublishableKey,
         webhookSecret:  stripeWebhookSecret,
         isConfigured:   !!stripeSecretKey,
+      },
+      cora: {
+        environment:        coraEnvironment,
+        clientId:           coraClientId,
+        certificatePresent: coraCertificatePresent,
+        isConfigured:       !!coraClientId && coraCertificatePresent,
       },
     }
   }
@@ -184,6 +212,13 @@ export class SettingsService implements OnModuleInit {
     }
     if (dto.stripe?.webhookSecret !== undefined && dto.stripe.webhookSecret !== '') {
       await this.repo.set('gateway.stripe.webhook_secret', dto.stripe.webhookSecret)
+    }
+
+    if (dto.cora?.environment !== undefined) {
+      await this.repo.set('gateway.cora.environment', dto.cora.environment)
+    }
+    if (dto.cora?.clientId !== undefined && dto.cora.clientId.trim() !== '') {
+      await this.repo.set('gateway.cora.client_id', dto.cora.clientId.trim())
     }
 
     return this.getGatewayConfigMasked()

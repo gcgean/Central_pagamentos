@@ -80,6 +80,7 @@ import { Job } from 'bullmq'
 import { SubscriptionsService } from '../subscriptions/subscriptions.service'
 import { LicensesService } from '../licenses/licenses.service'
 import { InvoicesService } from '../invoices/invoices.service'
+import { PaymentsService } from '../payments/payments.service'
 
 @Processor('webhook-processing')
 export class WebhookProcessorService extends WorkerHost {
@@ -91,6 +92,7 @@ export class WebhookProcessorService extends WorkerHost {
     private readonly subscriptions: SubscriptionsService,
     private readonly licenses: LicensesService,
     private readonly invoices: InvoicesService,
+    private readonly payments: PaymentsService,
   ) {
     super()
   }
@@ -103,7 +105,7 @@ export class WebhookProcessorService extends WorkerHost {
     this.log.log(`Processando webhook ${event.id} [${eventType}]`)
 
     try {
-      await this.dispatch(event)
+      await this.dispatch(event, job.attemptsMade > 0)
       await this.repo.markProcessed(event.id, { success: true })
     } catch (err) {
       this.log.error(`Erro ao processar webhook ${event.id}:`, err)
@@ -112,7 +114,7 @@ export class WebhookProcessorService extends WorkerHost {
     }
   }
 
-  private async dispatch(event: any) {
+  private async dispatch(event: any, retry = false) {
     const eventType = event.eventType ?? event.event_type
     const payload = event.payload
 
@@ -124,6 +126,11 @@ export class WebhookProcessorService extends WorkerHost {
           String(payload?.chargeId ?? payload?.invoiceExternalId ?? payload?.data?.id ?? payload?.charge?.id),
           payload?.charge ?? payload,
         )
+        break
+
+      // ── Cora: aviso sem prova. A consulta à Cora decide se foi pago ──────
+      case 'cora.invoice':
+        await this.payments.confirmCoraCharge(String(payload?.chargeId ?? ''), retry)
         break
 
       // ── Pagamento falhou ─────────────────────────────────────────────────
@@ -203,6 +210,7 @@ import { ConfigService } from '@nestjs/config'
 import { MercadoPagoGateway } from '../payments/gateways/mercadopago.gateway'
 import { LivePixGateway } from '../payments/gateways/livepix.gateway'
 import { StripeGateway } from '../payments/gateways/stripe.gateway'
+import { CORA_INVOICE_ID } from '../payments/gateways/cora.gateway'
 import { SettingsService } from '../settings/settings.service'
 
 @Controller({ path: 'webhooks', version: '1' })
@@ -228,7 +236,26 @@ export class WebhooksController {
     @Headers('stripe-signature') stripeSignature?: string,
     @Headers('x-signature') mpSignature?: string,
     @Headers('x-request-id') mpRequestId?: string,
+    @Headers('webhook-event-id') coraEventId?: string,
+    @Headers('webhook-event-type') coraEventType?: string,
+    @Headers('webhook-resource-id') coraResourceId?: string,
   ) {
+    // Cora: POST sem corpo, tudo nos cabeçalhos, e resposta esperada em até 2 s.
+    // Só guarda e enfileira; quem confirma o pagamento é o processador.
+    if (provider === 'cora') {
+      const isInvoice = /^invoice\.(paid|canceled|cancelled)$/i.test(coraEventType ?? '')
+      if (!isInvoice || !CORA_INVOICE_ID.test(coraResourceId ?? '') || !/^[\w-]{6,200}$/.test(coraEventId ?? '')) {
+        return { received: true, ignored: true }
+      }
+      return this.ingest.ingest({
+        gatewayName: 'cora',
+        eventType: 'cora.invoice',
+        externalEventId: String(coraEventId),
+        payload: { chargeId: coraResourceId, event: coraEventType },
+        rawBody: Buffer.alloc(0),
+      })
+    }
+
     const body = req.body
     const rawBody = req.rawBody ?? Buffer.from(JSON.stringify(body ?? {}))
     const signature = mpSignature ?? asaasSignature ?? stripeSignature

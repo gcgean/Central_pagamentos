@@ -10,6 +10,7 @@ import { AdminJwtGuard } from '../../shared/guards/admin-jwt.guard'
 import { SettingsService, ActiveGateway } from './settings.service'
 import { LivePixGateway } from '../payments/gateways/livepix.gateway'
 import { StripeGateway } from '../payments/gateways/stripe.gateway'
+import { CoraGateway } from '../payments/gateways/cora.gateway'
 
 // ── DTOs ──────────────────────────────────────────────────────────────────────
 
@@ -71,6 +72,18 @@ class StripeCredentialsDto {
   webhookSecret?: string
 }
 
+class CoraCredentialsDto {
+  @ApiProperty({ required: false, enum: ['stage', 'production'], description: 'Ambiente da Cora: teste (stage) ou produção' })
+  @IsOptional()
+  @IsIn(['stage', 'production'])
+  environment?: 'stage' | 'production'
+
+  @ApiProperty({ required: false, description: 'Client ID da Integração Direta. Certificado e chave ficam em arquivos no servidor.' })
+  @IsOptional()
+  @IsString()
+  clientId?: string
+}
+
 class UpdateGatewayDto {
   @ApiProperty({ enum: ['mercadopago', 'asaas', 'livepix', 'stripe'], required: false })
   @IsOptional()
@@ -100,12 +113,18 @@ class UpdateGatewayDto {
   @ValidateNested()
   @Type(() => StripeCredentialsDto)
   stripe?: StripeCredentialsDto
+
+  @ApiProperty({ type: CoraCredentialsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CoraCredentialsDto)
+  cora?: CoraCredentialsDto
 }
 
 class TestGatewayDto {
-  @ApiProperty({ enum: ['mercadopago', 'asaas', 'livepix', 'stripe'] })
-  @IsIn(['mercadopago', 'asaas', 'livepix', 'stripe'])
-  gateway: ActiveGateway
+  @ApiProperty({ enum: ['mercadopago', 'asaas', 'livepix', 'stripe', 'cora'] })
+  @IsIn(['mercadopago', 'asaas', 'livepix', 'stripe', 'cora'])
+  gateway: ActiveGateway | 'cora'
 }
 
 class RegisterLivePixWebhookDto {
@@ -140,6 +159,7 @@ export class SettingsController {
     private readonly settings: SettingsService,
     private readonly livepix: LivePixGateway,
     private readonly stripe: StripeGateway,
+    private readonly cora: CoraGateway,
     private readonly config: ConfigService,
   ) {}
 
@@ -234,7 +254,50 @@ export class SettingsController {
       }
     }
 
+    if (dto.gateway === 'cora') {
+      this.assertCoraReady(cfg)
+      const ambiente = cfg.cora.environment === 'stage' ? '🧪 Teste' : '🚀 Produção'
+      try {
+        await this.cora.verifyCredentials(cfg.cora.environment, cfg.cora.clientId)
+        return { ok: true, message: `Conexão Cora OK. Ambiente: ${ambiente}` }
+      } catch (err: any) {
+        throw new BadRequestException(err?.message ?? 'Falha ao testar conexão com a Cora')
+      }
+    }
+
     throw new BadRequestException('Gateway desconhecido.')
+  }
+
+  private assertCoraReady(cfg: Awaited<ReturnType<SettingsService['getGatewayConfig']>>): void {
+    if (!cfg.cora.clientId) throw new BadRequestException('Client ID da Cora não configurado.')
+    if (!cfg.cora.certificatePresent) {
+      const pasta = cfg.cora.environment === 'stage' ? 'teste' : 'produção'
+      throw new BadRequestException(`Certificado e chave da Cora (${pasta}) ainda não estão no servidor.`)
+    }
+  }
+
+  @Post('gateway/cora/webhook')
+  @ApiOperation({ summary: 'Registra (ou confirma) a URL de aviso de pagamento na Cora' })
+  async registerCoraWebhook() {
+    const cfg = await this.settings.getGatewayConfig()
+    this.assertCoraReady(cfg)
+    const appUrl = (this.config.get<string>('app.url', '') || this.config.get<string>('APP_URL', '') || '').replace(/\/$/, '')
+    if (!/^https:\/\//.test(appUrl)) {
+      throw new BadRequestException('Configure APP_URL com o endereço público (https) do Hub.')
+    }
+    const webhookUrl = `${appUrl}/api/v1/webhooks/gateway/cora`
+    try {
+      this.cora.setCredentials(cfg.cora.environment, cfg.cora.clientId)
+      const result = await this.cora.ensureWebhook(webhookUrl)
+      return {
+        ok: true,
+        webhookUrl,
+        webhookId: result.id,
+        message: result.alreadyRegistered ? 'Aviso já estava registrado na Cora.' : 'Aviso registrado na Cora.',
+      }
+    } catch (err: any) {
+      throw new BadRequestException(err?.message ?? 'Falha ao registrar o aviso na Cora')
+    }
   }
 
   @Post('gateway/livepix/webhook')

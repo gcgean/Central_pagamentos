@@ -51,6 +51,14 @@ export class PaymentsController {
     return this.service.syncPendingMercadoPagoChargesBatchThrottled(safeLimit, safeDelay)
   }
 
+  @Post('sync-pending/cora')
+  @ApiOperation({ summary: 'Forçar sincronização em lote de cobranças pendentes (Cora)' })
+  syncPendingCora(@Query('limit') limit?: string) {
+    const parsedLimit = Number(limit)
+    const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 50) : 20
+    return this.service.syncPendingCoraChargesBatchThrottled(safeLimit)
+  }
+
   @Post('sync-pending/livepix')
   @ApiOperation({ summary: 'Forçar sincronização em lote de cobranças pendentes (LivePix)' })
   syncPendingLivePix(

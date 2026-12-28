@@ -112,4 +112,34 @@ export class PaymentsSyncScheduler {
       await this.sql`SELECT pg_advisory_unlock(${lockId})`
     }
   }
+
+  // Rede de segurança para a Cora: o webhook dela tenta 3 vezes e desiste. Este
+  // job consulta as cobranças pendentes e confirma o que já foi pago. Sem
+  // credenciais da Cora configuradas, não faz nada.
+  @Cron(CronExpression.EVERY_MINUTE, { name: 'cora-pending-sync' })
+  async syncPendingCoraCharges(): Promise<void> {
+    const enabled = this.config.get<string>('CORA_PENDING_SYNC_ENABLED', 'true') !== 'false'
+    if (!enabled) return
+
+    const lockId = Number(this.config.get<string>('CORA_PENDING_SYNC_LOCK_ID', '918273648')) || 918273648
+    const [lock] = await this.sql`SELECT pg_try_advisory_lock(${lockId}) AS locked`
+    if (!lock?.locked) {
+      this.logger.debug('Sincronização Cora de pendentes ignorada: lock já em uso por outra instância')
+      return
+    }
+
+    try {
+      const batchSize = Number(this.config.get<string>('CORA_PENDING_SYNC_BATCH', '20')) || 20
+      const delayMs = Number(this.config.get<string>('CORA_PENDING_SYNC_DELAY_MS', '350')) || 350
+      const result = await this.payments.syncPendingCoraChargesBatchThrottled(batchSize, delayMs)
+
+      if (result.paid > 0 || result.failed > 0) {
+        this.logger.log(
+          `Sincronização Cora de pendentes concluída: varridas=${result.scanned}, pagas=${result.paid}, falhas=${result.failed}`,
+        )
+      }
+    } finally {
+      await this.sql`SELECT pg_advisory_unlock(${lockId})`
+    }
+  }
 }

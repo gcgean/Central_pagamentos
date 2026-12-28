@@ -496,6 +496,8 @@ O trial é gerenciado **exclusivamente pelo Hub**. O sistema satélite não cont
 > Regra vigente em produção (PIX): para gerar checkout, é necessário CPF/CNPJ válido do titular.  
 > Se o cliente não tiver documento válido salvo, envie no próprio checkout: `payerName` e `payerDocument`.
 > Quando `payerDocument` é enviado e o checkout é gerado com sucesso, o Hub tenta persistir esse documento no cadastro do cliente para próximas cobranças.
+>
+> PIX pela Cora: além do documento, o valor mínimo é R$ 5,00 (`amount >= 500`). O retorno traz `pixCode` (copia e cola) e `pixQrCode` (imagem em base64, pode vir `null`); `checkoutUrl` é sempre `null`, então o satélite precisa mostrar o PIX na própria tela.
 
 ### Conversão de trial para plano pago (fluxo oficial)
 

@@ -14,6 +14,8 @@ import { Textarea } from '@/components/ui/Textarea'
 import { ArrowLeft } from 'lucide-react'
 
 const gatewayOptionValues = ['', 'asaas', 'mercadopago', 'livepix', 'stripe'] as const
+// A Cora só faz PIX: aparece apenas nesse método.
+const pixGatewayOptionValues = [...gatewayOptionValues, 'cora'] as const
 
 const schema = z.object({
   code:        z.string().min(2, 'Código obrigatório').regex(/^[A-Z0-9_-]+$/, 'Apenas letras maiúsculas, números e _-'),
@@ -22,7 +24,7 @@ const schema = z.object({
   billingType: z.enum(['recurring', 'one_time', 'hybrid']),
   isActive:    z.boolean().default(true),
   gatewayName: z.enum(gatewayOptionValues).optional(),
-  gatewayRoutingPix: z.enum(gatewayOptionValues).optional(),
+  gatewayRoutingPix: z.enum(pixGatewayOptionValues).optional(),
   gatewayRoutingCard: z.enum(gatewayOptionValues).optional(),
   gatewayRoutingBoleto: z.enum(gatewayOptionValues).optional(),
 })
@@ -155,6 +157,7 @@ export default function NewProductPage() {
                     { value: 'mercadopago', label: 'Mercado Pago' },
                     { value: 'livepix', label: 'LivePix' },
                     { value: 'stripe', label: 'Stripe' },
+                    { value: 'cora', label: 'Cora' },
                   ]}
                   {...register('gatewayRoutingPix')}
                 />
