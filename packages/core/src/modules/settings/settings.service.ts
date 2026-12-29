@@ -3,6 +3,8 @@ import { ConfigService } from '@nestjs/config'
 import { SettingsRepository } from './settings.repository'
 import { coraCertFiles, CoraEnvironment } from '../payments/gateways/cora.gateway'
 import { efiCertFile, EfiCredentials, EfiEnvironment } from '../payments/gateways/efi.gateway'
+import { interCertFiles } from '../payments/gateways/inter.gateway'
+import { PixBankCredentials } from '../payments/gateways/bacen-pix.gateway'
 
 export type ActiveGateway = 'mercadopago' | 'asaas' | 'livepix' | 'stripe'
 
@@ -44,6 +46,11 @@ export interface GatewayConfig {
     certificatePresent: boolean
     isConfigured: boolean
   }
+  // Também só PIX, escolhido por produto. Só existe em produção.
+  inter: PixBankCredentials & {
+    certificatePresent: boolean
+    isConfigured: boolean
+  }
 }
 
 export interface UpdateGatewayConfigDto {
@@ -71,6 +78,7 @@ export interface UpdateGatewayConfigDto {
     clientId?: string
   }
   efi?: Partial<EfiCredentials>
+  inter?: Partial<PixBankCredentials>
 }
 
 @Injectable()
@@ -123,6 +131,13 @@ export class SettingsService implements OnModuleInit {
       this.config.get<string>('EFI_CERT_DIR', '/run/secrets/efi'), efiEnvironment,
     ).present
 
+    const inter: PixBankCredentials = {
+      clientId:     settings['gateway.inter.client_id'] ?? '',
+      clientSecret: settings['gateway.inter.client_secret'] ?? '',
+      pixKey:       settings['gateway.inter.pix_key'] ?? '',
+    }
+    const interCertificatePresent = interCertFiles(this.config.get<string>('INTER_CERT_DIR', '/run/secrets/inter')).present
+
     const dbActive = settings['gateway.active']
     const activeGateway: ActiveGateway =
       dbActive === 'mercadopago' || dbActive === 'livepix' || dbActive === 'stripe' ? dbActive : 'asaas'
@@ -162,6 +177,11 @@ export class SettingsService implements OnModuleInit {
         certificatePresent: efiCertificatePresent,
         isConfigured:       !!efi.clientId && !!efi.clientSecret && !!efi.pixKey && efiCertificatePresent,
       },
+      inter: {
+        ...inter,
+        certificatePresent: interCertificatePresent,
+        isConfigured:       !!inter.clientId && !!inter.clientSecret && !!inter.pixKey && interCertificatePresent,
+      },
     }
   }
 
@@ -194,6 +214,10 @@ export class SettingsService implements OnModuleInit {
       efi: {
         ...cfg.efi,
         clientSecret: cfg.efi.clientSecret ? this.mask(cfg.efi.clientSecret) : '',
+      },
+      inter: {
+        ...cfg.inter,
+        clientSecret: cfg.inter.clientSecret ? this.mask(cfg.inter.clientSecret) : '',
       },
     }
   }
@@ -252,13 +276,19 @@ export class SettingsService implements OnModuleInit {
     if (dto.efi) {
       const environment = dto.efi.environment ?? (await this.getGatewayConfig()).efi.environment
       await this.repo.set('gateway.efi.environment', environment)
-      const fields = { client_id: dto.efi.clientId, client_secret: dto.efi.clientSecret, pix_key: dto.efi.pixKey }
-      for (const [field, value] of Object.entries(fields)) {
-        if (value?.trim()) await this.repo.set(`gateway.efi.${environment}.${field}`, value.trim())
-      }
+      await this.savePixBank(`gateway.efi.${environment}`, dto.efi)
     }
+    if (dto.inter) await this.savePixBank('gateway.inter', dto.inter)
 
     return this.getGatewayConfigMasked()
+  }
+
+  /** Campo vazio mantém o que já estava salvo. */
+  private async savePixBank(prefix: string, dto: Partial<PixBankCredentials>): Promise<void> {
+    const fields = { client_id: dto.clientId, client_secret: dto.clientSecret, pix_key: dto.pixKey }
+    for (const [field, value] of Object.entries(fields)) {
+      if (value?.trim()) await this.repo.set(`${prefix}.${field}`, value.trim())
+    }
   }
 
   async validateMercadoPagoCredentials(accessToken: string): Promise<{ accountEmail?: string; accountId?: number }> {

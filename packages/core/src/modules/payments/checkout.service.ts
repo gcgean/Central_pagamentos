@@ -5,7 +5,9 @@ import { MercadoPagoGateway } from './gateways/mercadopago.gateway'
 import { LivePixGateway } from './gateways/livepix.gateway'
 import { StripeGateway } from './gateways/stripe.gateway'
 import { CoraGateway, CoraInvoice, CORA_MIN_AMOUNT } from './gateways/cora.gateway'
-import { EfiCharge, EfiGateway } from './gateways/efi.gateway'
+import { PixCharge } from './gateways/bacen-pix.gateway'
+import { EfiGateway } from './gateways/efi.gateway'
+import { InterGateway } from './gateways/inter.gateway'
 import { PaymentsRepository } from './payments.repository'
 import { CustomersService } from '../customers/customers.service'
 import { PlansService } from '../plans/plans.service'
@@ -45,6 +47,7 @@ export class CheckoutService {
     private readonly stripe: StripeGateway,
     private readonly cora: CoraGateway,
     private readonly efi: EfiGateway,
+    private readonly inter: InterGateway,
     private readonly repo: PaymentsRepository,
     private readonly customers: CustomersService,
     private readonly plans: PlansService,
@@ -89,8 +92,8 @@ export class CheckoutService {
       return this.createCoraCheckout(params, plan, product, customer, gwConfig)
     }
 
-    if (activeGateway === 'efi') {
-      return this.createEfiCheckout(params, plan, gwConfig)
+    if (activeGateway === 'efi' || activeGateway === 'inter') {
+      return this.createPixBankCheckout(activeGateway, params, plan, gwConfig)
     }
 
     return this.createAsaasCheckout(params, plan, product, customer)
@@ -577,31 +580,35 @@ export class CheckoutService {
     return respond(localCharge, remote, qrCode)
   }
 
-  // ── Efí (PIX direto, sem CPF do pagador) ──────────────────────────────────
+  // ── Efí e Inter (PIX direto no banco, sem CPF do pagador) ─────────────────
 
-  private async createEfiCheckout(
+  private async createPixBankCheckout(
+    gateway: 'efi' | 'inter',
     params: CreateCheckoutParams,
     plan: any,
     gwConfig: Awaited<ReturnType<SettingsService['getGatewayConfig']>>,
   ) {
-    if (!gwConfig.efi.isConfigured) {
-      throw new BadRequestException('Efí não configurada. Acesse Configurações → Efí.')
+    const name = gateway === 'efi' ? 'Efí' : 'Banco Inter'
+    if (!gwConfig[gateway].isConfigured) {
+      throw new BadRequestException(`${name}: falta configurar. Acesse Configurações → ${name}.`)
     }
     if (params.billingType !== 'PIX') {
-      throw new BadRequestException('A Efí atende apenas PIX. Escolha outro gateway para este método.')
+      throw new BadRequestException(`${name}: atende apenas PIX. Escolha outro gateway para este método.`)
     }
     const currency = String(plan.currency ?? 'BRL').trim()
     if (currency !== 'BRL') {
-      throw new BadRequestException('A Efí só recebe em reais (BRL).')
+      throw new BadRequestException(`${name}: só recebe em reais (BRL).`)
     }
 
     const invoice = await this.repo.findInvoiceByOrigin(params.originType, params.originId)
     if (!invoice) throw new BadRequestException('Fatura da cobrança não encontrada.')
 
-    this.efi.setCredentials(gwConfig.efi)
+    if (gateway === 'efi') this.efi.setCredentials(gwConfig.efi)
+    else this.inter.setCredentials(gwConfig.inter)
+    const bank = this[gateway]
 
     const expiresAt = dayjs().add(1, 'day')
-    const respond = (charge: any, remote: EfiCharge, qrCode: string | null) => ({
+    const respond = (charge: any, remote: PixCharge, qrCode: string | null) => ({
       chargeId:         charge.id,
       externalChargeId: remote.txid,
       status:           charge.status,
@@ -618,22 +625,22 @@ export class CheckoutService {
     // Mesmo cuidado da Cora: clicar de novo devolve o mesmo PIX, inclusive o que
     // acabou de ser pago, para ninguém pagar duas vezes.
     const reusable = await this.repo.findReusablePendingPix(
-      params.originType, params.originId, 'efi', plan.amount, 30,
+      params.originType, params.originId, gateway, plan.amount, 30,
     )
     if (reusable) {
-      const remote = await this.efi.getCharge(reusable.external_charge_id)
+      const remote = await bank.getCharge(reusable.external_charge_id)
       if (['ATIVA', 'CONCLUIDA'].includes(remote.status) && remote.pixCopiaECola) {
-        this.logger.log(`Reaproveitando PIX Efí pendente ${reusable.id}`)
+        this.logger.log(`Reaproveitando PIX ${name} pendente ${reusable.id}`)
         return respond(reusable, remote, reusable.pix_qr_code ?? null)
       }
     }
 
-    const remote = await this.efi.createCharge({ amount: plan.amount, expiresInSeconds: 24 * 60 * 60 })
+    const remote = await bank.createCharge({ amount: plan.amount, expiresInSeconds: 24 * 60 * 60 })
     if (!remote?.txid || !remote.pixCopiaECola) {
-      this.logger.error(`Efí não devolveu o código PIX (cobrança ${remote?.txid ?? 'sem id'}, status ${remote?.status})`)
-      throw new BadRequestException('A Efí não gerou o código PIX. Confira a chave Pix em Configurações → Efí.')
+      this.logger.error(`${name} não devolveu o código PIX (cobrança ${remote?.txid ?? 'sem id'}, status ${remote?.status})`)
+      throw new BadRequestException(`${name}: o código PIX não foi gerado. Confira a chave Pix em Configurações → ${name}.`)
     }
-    const qrCode = await this.efi.getQrCodeImage(remote)
+    const qrCode = await bank.getQrCodeImage(remote)
 
     const localCharge = await this.repo.createCharge({
       invoiceId:        invoice.id,
@@ -641,7 +648,7 @@ export class CheckoutService {
       amount:           plan.amount,
       currency,
       paymentMethod:    'pix',
-      gatewayName:      'efi',
+      gatewayName:      gateway,
       externalChargeId: remote.txid,
       pixQrCode:        qrCode ?? undefined,
       pixExpiresAt:     expiresAt.toDate(),
@@ -649,7 +656,7 @@ export class CheckoutService {
       attemptNumber:    1,
       maxAttempts:      3,
     })
-    this.logger.log(`Checkout Efí criado: charge ${localCharge.id} → Efí ${remote.txid}`)
+    this.logger.log(`Checkout ${name} criado: charge ${localCharge.id} → ${remote.txid}`)
     return respond(localCharge, remote, qrCode)
   }
 

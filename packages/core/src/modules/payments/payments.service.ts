@@ -5,12 +5,13 @@ import { LivePixGateway } from './gateways/livepix.gateway'
 import { StripeGateway } from './gateways/stripe.gateway'
 import { CoraGateway } from './gateways/cora.gateway'
 import { EfiGateway } from './gateways/efi.gateway'
+import { InterGateway } from './gateways/inter.gateway'
 import { PaymentsRepository } from './payments.repository'
 import { SettingsService } from '../settings/settings.service'
 import { InvoicesService } from '../invoices/invoices.service'
 
 /** Gateways em que a confirmação vem da consulta ao banco, nunca do aviso. */
-export type PixGatewayName = 'cora' | 'efi'
+export type PixGatewayName = 'cora' | 'efi' | 'inter'
 
 interface RemotePix {
   id: string
@@ -31,6 +32,7 @@ export class PaymentsService {
     private readonly stripe: StripeGateway,
     private readonly cora: CoraGateway,
     private readonly efi: EfiGateway,
+    private readonly inter: InterGateway,
     private readonly settings: SettingsService,
     private readonly repo: PaymentsRepository,
     private readonly invoices: InvoicesService,
@@ -59,6 +61,8 @@ export class PaymentsService {
       )
     } else if (gateway === 'efi') {
       throw new BadRequestException('Faça a devolução do Pix pelo aplicativo ou pelo site da Efí.')
+    } else if (gateway === 'inter') {
+      throw new BadRequestException('Faça a devolução do Pix pelo aplicativo ou pelo Internet Banking do Inter.')
     } else {
       await this.asaas.refundPayment(externalChargeId, value)
     }
@@ -85,9 +89,9 @@ export class PaymentsService {
     } else if (gateway === 'cora') {
       await this.useCora()
       await this.cora.cancelInvoice(externalChargeId)
-    } else if (gateway === 'efi') {
-      await this.useEfi()
-      await this.efi.cancelCharge(externalChargeId)
+    } else if (gateway === 'efi' || gateway === 'inter') {
+      const bank = await this.usePixBank(gateway)
+      await bank.cancelCharge(externalChargeId)
     } else {
       await this.asaas.cancelCharge(externalChargeId)
     }
@@ -173,9 +177,9 @@ export class PaymentsService {
       await this.useCora()
       return this.cora.getInvoice(externalChargeId)
     }
-    if (gateway === 'efi') {
-      await this.useEfi()
-      return this.efi.getCharge(externalChargeId)
+    if (gateway === 'efi' || gateway === 'inter') {
+      const bank = await this.usePixBank(gateway)
+      return bank.getCharge(externalChargeId)
     }
     return this.asaas.getCharge(externalChargeId)
   }
@@ -456,9 +460,9 @@ export class PaymentsService {
 
   private livePixUltimoResumoEmMs = 0
 
-  // ── Cora e Efí: confirmação de PIX ──────────────────────────────────────────
+  // ── Cora, Efí e Inter: confirmação de PIX ───────────────────────────────────
   //
-  // O aviso delas chega sem prova de origem: qualquer um pode imitar. Por isso o
+  // O aviso deles chega sem prova de origem: qualquer um pode imitar. Por isso o
   // webhook e a varredura passam os dois por aqui, e só a consulta ao próprio
   // banco, com o valor conferido, libera alguma coisa.
 
@@ -496,7 +500,7 @@ export class PaymentsService {
 
     const remote = gateway === 'cora'
       ? await this.readCoraCharge(externalChargeId)
-      : await this.readEfiCharge(externalChargeId)
+      : await this.readPixBankCharge(gateway, externalChargeId)
 
     if (remote.state === 'paid') {
       if (remote.id !== externalChargeId || !(remote.paidAmount >= Number(charge.amount))) {
@@ -535,10 +539,10 @@ export class PaymentsService {
     }
   }
 
-  private async readEfiCharge(txid: string): Promise<RemotePix> {
-    await this.useEfi()
-    const charge = await this.efi.getCharge(txid)
-    const paidAmount = this.efi.paidAmount(charge)
+  private async readPixBankCharge(gateway: 'efi' | 'inter', txid: string): Promise<RemotePix> {
+    const bank = await this.usePixBank(gateway)
+    const charge = await bank.getCharge(txid)
+    const paidAmount = bank.paidAmount(charge)
     return {
       id: charge.txid,
       state: charge.status === 'CONCLUIDA' ? 'paid' : String(charge.status).startsWith('REMOVIDA') ? 'cancelled' : 'open',
@@ -586,9 +590,11 @@ export class PaymentsService {
     this.cora.setCredentials(cora.environment, cora.clientId)
   }
 
-  private async useEfi(): Promise<void> {
-    const { efi } = await this.settings.getGatewayConfig()
-    this.efi.setCredentials(efi)
+  private async usePixBank(gateway: 'efi' | 'inter'): Promise<EfiGateway | InterGateway> {
+    const { efi, inter } = await this.settings.getGatewayConfig()
+    if (gateway === 'efi') this.efi.setCredentials(efi)
+    else this.inter.setCredentials(inter)
+    return this[gateway]
   }
 
   private async sleep(ms: number): Promise<void> {

@@ -14,7 +14,7 @@ describe('Cora: confirmação', () => {
     repo = { findChargeByExternalId: jest.fn(async () => ({ id: 'c1', status: 'pending', amount: 990 })), listPendingPix: jest.fn(async () => [{ id: 'c1', externalChargeId: ID }]), touchCharge: jest.fn() }
     cora = { setCredentials: jest.fn(), getInvoice: jest.fn(async () => ({ id: ID, status: 'PAID', total_amount: 990, total_paid: 990, customer: { name: 'Fulano' } })) }
     invoices = { markPaid: jest.fn(async () => undefined), markFailed: jest.fn(async () => undefined) }
-    service = new PaymentsService({} as any, {} as any, {} as any, {} as any, cora, {} as any, settings, repo, invoices)
+    service = new PaymentsService({} as any, {} as any, {} as any, {} as any, cora, {} as any, {} as any, settings, repo, invoices)
   })
 
   it('aviso falso não libera: a Cora diz que está em aberto', async () => {
@@ -64,7 +64,7 @@ describe('Cora: checkout', () => {
   const email = 'a@b.com'
   let repo: any, cora: any, amount: number, reusable: any
   const run = (over: any = {}, product: any = { gatewayRouting: { PIX: 'cora' } }) => {
-    const service = new CheckoutService({ get: () => '' } as any, settings, {} as any, {} as any, {} as any, {} as any, cora, {} as any, repo,
+    const service = new CheckoutService({ get: () => '' } as any, settings, {} as any, {} as any, {} as any, {} as any, cora, {} as any, {} as any, repo,
       { findById: async () => ({ legalName: 'Fulano', email, documentClean: buildSyntheticDocument(email, 'PF') }), persistDocumentFromCheckout: jest.fn() } as any,
       { findById: async () => ({ status: 'active', amount, currency: 'BRL', name: 'Mensal' }) } as any,
       { findById: async () => ({ name: 'Produto', ...product }) } as any)
@@ -97,7 +97,7 @@ describe('Cora: checkout', () => {
   })
 
   it('documento sintético que passa nos dígitos também é recusado', async () => {
-    const service: any = new CheckoutService({} as any, settings, {} as any, {} as any, {} as any, {} as any, cora, {} as any, repo, {} as any, {} as any, {} as any)
+    const service: any = new CheckoutService({} as any, settings, {} as any, {} as any, {} as any, {} as any, cora, {} as any, {} as any, repo, {} as any, {} as any, {} as any)
     expect(() => service.assertRealDocument(buildSyntheticDocument(email, 'PF', 3), ' A@B.com ')).toThrow()
     expect(() => service.assertRealDocument('52998224725', email)).not.toThrow()
   })

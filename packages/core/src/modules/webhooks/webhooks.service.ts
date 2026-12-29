@@ -128,12 +128,15 @@ export class WebhookProcessorService extends WorkerHost {
         )
         break
 
-      // ── Cora e Efí: aviso sem prova. A consulta ao banco decide se foi pago
+      // ── Cora, Efí e Inter: aviso sem prova. A consulta ao banco decide se foi pago
       case 'cora.invoice':
         await this.payments.confirmPixCharge('cora', String(payload?.chargeId ?? ''), retry)
         break
       case 'efi.pix':
         await this.payments.confirmPixCharge('efi', String(payload?.chargeId ?? ''), retry)
+        break
+      case 'inter.pix':
+        await this.payments.confirmPixCharge('inter', String(payload?.chargeId ?? ''), retry)
         break
 
       // ── Pagamento falhou ─────────────────────────────────────────────────
@@ -214,7 +217,7 @@ import { MercadoPagoGateway } from '../payments/gateways/mercadopago.gateway'
 import { LivePixGateway } from '../payments/gateways/livepix.gateway'
 import { StripeGateway } from '../payments/gateways/stripe.gateway'
 import { CORA_INVOICE_ID } from '../payments/gateways/cora.gateway'
-import { EFI_TXID } from '../payments/gateways/efi.gateway'
+import { PIX_TXID } from '../payments/gateways/bacen-pix.gateway'
 import { SettingsService } from '../settings/settings.service'
 
 @Controller({ path: 'webhooks', version: '1' })
@@ -230,6 +233,12 @@ export class WebhooksController {
     private readonly livepix: LivePixGateway,
     private readonly stripe: StripeGateway,
   ) {}
+
+  // No padrão do Banco Central, o banco pode acrescentar /pix ao endereço registrado.
+  @Post('gateway/inter/pix')
+  receiveInterPix(@Req() req: RawBodyRequest<any>) {
+    return this.receive('inter', req)
+  }
 
   // Ponto de entrada para qualquer gateway: /api/v1/webhooks/gateway/asaas
   @Post('gateway/:provider')
@@ -260,16 +269,18 @@ export class WebhooksController {
       })
     }
 
-    // Efí: um aviso pode trazer vários Pix. Guarda só os identificadores — o corpo
+    // Efí e Inter: um aviso pode trazer vários Pix. Guarda só os identificadores — o corpo
     // original traz dados do pagador — e quem confirma é o processador.
-    if (provider === 'efi') {
-      const received = (Array.isArray(req.body?.pix) ? req.body.pix.slice(0, 100) : []).filter(
-        (p: any) => EFI_TXID.test(String(p?.txid ?? '')) && /^[A-Za-z0-9]{10,64}$/.test(String(p?.endToEndId ?? '')),
+    // O Inter documenta a lista tanto solta quanto dentro de `pix`.
+    if (provider === 'efi' || provider === 'inter') {
+      const list = provider === 'inter' && Array.isArray(req.body) ? req.body : req.body?.pix
+      const received = (Array.isArray(list) ? list.slice(0, 100) : []).filter(
+        (p: any) => PIX_TXID.test(String(p?.txid ?? '')) && /^[A-Za-z0-9]{10,64}$/.test(String(p?.endToEndId ?? '')),
       )
       for (const p of received) {
         await this.ingest.ingest({
-          gatewayName: 'efi',
-          eventType: 'efi.pix',
+          gatewayName: provider,
+          eventType: `${provider}.pix`,
           externalEventId: String(p.endToEndId),
           payload: { chargeId: String(p.txid) },
           rawBody: Buffer.alloc(0),

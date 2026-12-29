@@ -500,6 +500,8 @@ O trial é gerenciado **exclusivamente pelo Hub**. O sistema satélite não cont
 > PIX pela Cora: além do documento, o valor mínimo é R$ 5,00 (`amount >= 500`). O retorno traz `pixCode` (copia e cola) e `pixQrCode` (imagem em base64, pode vir `null`); `checkoutUrl` é sempre `null`, então o satélite precisa mostrar o PIX na própria tela.
 >
 > PIX pela Efí: não pede documento do pagador. O retorno é igual ao da Cora, com `pixQrCode` em data URI (SVG).
+>
+> PIX pelo Banco Inter: igual ao da Efí, com `pixQrCode` em data URI (PNG).
 
 ### Conversão de trial para plano pago (fluxo oficial)
 

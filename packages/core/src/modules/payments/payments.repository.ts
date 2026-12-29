@@ -228,7 +228,7 @@ export class PaymentsRepository {
   }
 
   /**
-   * PIX pendentes da Cora ou da Efí para a rede de segurança do webhook. Aqui é uma consulta
+   * PIX pendentes da Cora, da Efí ou do Inter para a rede de segurança do webhook. Aqui é uma consulta
    * por cobrança, então a fila gira: as novas (30 min) entram sempre; as mais
    * antigas, só 15 min depois da última conferência (touchCharge). Assim um
    * monte de PIX abandonado não tira a vez de quem acabou de pagar.

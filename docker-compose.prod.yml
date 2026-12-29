@@ -58,6 +58,8 @@ services:
       - ./secrets/cora:/run/secrets/cora:ro
       # Certificado da Efí (stage/ e production/). Fora do git.
       - ./secrets/efi:/run/secrets/efi:ro
+      # Certificado e chave do Inter. Fora do git.
+      - ./secrets/inter:/run/secrets/inter:ro
     ports:
       - '127.0.0.1:3005:3005'
     networks:

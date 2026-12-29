@@ -9,6 +9,7 @@ import { LivePixGateway } from './gateways/livepix.gateway'
 import { StripeGateway } from './gateways/stripe.gateway'
 import { CoraGateway } from './gateways/cora.gateway'
 import { EfiGateway } from './gateways/efi.gateway'
+import { InterGateway } from './gateways/inter.gateway'
 import { LicensesModule } from '../licenses/licenses.module'
 import { PlansModule } from '../plans/plans.module'
 import { ProductsModule } from '../products/products.module'
@@ -30,6 +31,7 @@ import { PaymentsSyncScheduler } from './payments-sync.scheduler'
     StripeGateway,
     CoraGateway,
     EfiGateway,
+    InterGateway,
     PaymentsSyncScheduler,
   ],
   exports: [PaymentsService, CheckoutService, MercadoPagoGateway, LivePixGateway, StripeGateway],

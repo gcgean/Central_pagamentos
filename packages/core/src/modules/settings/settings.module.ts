@@ -6,11 +6,12 @@ import { LivePixGateway } from '../payments/gateways/livepix.gateway'
 import { StripeGateway } from '../payments/gateways/stripe.gateway'
 import { CoraGateway } from '../payments/gateways/cora.gateway'
 import { EfiGateway } from '../payments/gateways/efi.gateway'
-import { EfiSettingsController } from './efi-settings.controller'
+import { InterGateway } from '../payments/gateways/inter.gateway'
+import { EfiSettingsController, InterSettingsController } from './pix-bank-settings.controller'
 
 @Module({
-  controllers: [SettingsController, EfiSettingsController],
-  providers: [SettingsService, SettingsRepository, LivePixGateway, StripeGateway, CoraGateway, EfiGateway],
+  controllers: [SettingsController, EfiSettingsController, InterSettingsController],
+  providers: [SettingsService, SettingsRepository, LivePixGateway, StripeGateway, CoraGateway, EfiGateway, InterGateway],
   exports: [SettingsService],
 })
 export class SettingsModule {}

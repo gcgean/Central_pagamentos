@@ -137,6 +137,17 @@ Só entra em uso quando um produto tem **Efí** escolhida no método PIX. O cert
 
 No ambiente de teste a Efí paga sozinha as cobranças de até R$ 10,00. O aviso dela nunca libera nada sozinho: o Hub consulta a cobrança e confere o valor. Uma varredura por minuto cobre avisos perdidos (`EFI_PENDING_SYNC_ENABLED=false` desliga).
 
+## Banco Inter (PIX, sem CPF)
+
+Só entra em uso quando um produto tem **Banco Inter** escolhido no método PIX. Existe só em produção: o ambiente de teste do Inter está fora do ar.
+
+1. No Internet Banking PJ: Integrar → Nova integração → API Pix, com os escopos `cob.write`, `cob.read` e `webhook.write`. O Inter analisa o pedido e responde por e-mail.
+2. Depois de aprovado: Integrar → Minhas integrações → Ações → Download chave e certificado. O Client ID e o Client Secret aparecem **uma única vez** nessa hora.
+3. No servidor, coloque os arquivos como `secrets/inter/certificado.crt` e `secrets/inter/chave.key` e rode `chown -R 100:101 secrets/inter && chmod -R u=rX,go= secrets/inter`.
+4. No painel, em Configurações → Banco Inter: informe Client ID, Client Secret e chave Pix, salve, teste a conexão, faça o Pix de teste e registre o aviso de pagamento.
+
+O certificado vale por 1 ano e o "Testar conexão" mostra até quando. Para renovar: Minhas integrações → Renovar, troque os dois arquivos e reinicie a api. O aviso do Inter nunca libera nada sozinho: o Hub consulta a cobrança e confere o valor. Uma varredura por minuto cobre avisos perdidos (`INTER_PENDING_SYNC_ENABLED=false` desliga).
+
 ## 8) Rotina de atualização
 
 ```bash

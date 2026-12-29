@@ -20,6 +20,7 @@ const messageOf = (err: any) => err?.response?.data?.message ?? 'Não foi possí
 const GATEWAYS = {
   cora: { name: 'Cora', amount: 500, asksPayer: true },
   efi:  { name: 'Efí',  amount: 100, asksPayer: false },
+  inter: { name: 'Inter', amount: 100, asksPayer: false },
 }
 
 /** Pix de teste direto no banco: não cria pedido, cobrança nem licença no Hub. */
@@ -110,7 +111,7 @@ export function PixTest({ gateway, environment }: { gateway: keyof typeof GATEWA
       {paid && (
         <div role="status" className="flex items-center gap-2 p-3 rounded-lg border bg-green-50 border-green-200 text-sm text-green-800">
           <CheckCircle2 size={14} className="flex-shrink-0" />
-          <p>Pix de {formatCurrency(pix!.amount)} pago e confirmado pela {name}.</p>
+          <p>Pix de {formatCurrency(pix!.amount)} pago e confirmado ({name}).</p>
         </div>
       )}
 

@@ -87,13 +87,8 @@ class CoraCredentialsDto {
   clientId?: string
 }
 
-class EfiCredentialsDto {
-  @ApiProperty({ required: false, enum: ['stage', 'production'], description: 'Ambiente da Efí: teste (homologação) ou produção' })
-  @IsOptional()
-  @IsIn(['stage', 'production'])
-  environment?: 'stage' | 'production'
-
-  @ApiProperty({ required: false, description: 'Client ID do ambiente. O certificado .p12 fica em arquivo no servidor.' })
+class PixBankCredentialsDto {
+  @ApiProperty({ required: false, description: 'O certificado fica em arquivo no servidor.' })
   @IsOptional()
   @IsString()
   clientId?: string
@@ -103,10 +98,17 @@ class EfiCredentialsDto {
   @IsString()
   clientSecret?: string
 
-  @ApiProperty({ required: false, description: 'Chave Pix da conta Efí que recebe' })
+  @ApiProperty({ required: false, description: 'Chave Pix da conta que recebe' })
   @IsOptional()
   @IsString()
   pixKey?: string
+}
+
+class EfiCredentialsDto extends PixBankCredentialsDto {
+  @ApiProperty({ required: false, enum: ['stage', 'production'], description: 'Ambiente da Efí: teste (homologação) ou produção' })
+  @IsOptional()
+  @IsIn(['stage', 'production'])
+  environment?: 'stage' | 'production'
 }
 
 class UpdateGatewayDto {
@@ -150,6 +152,12 @@ class UpdateGatewayDto {
   @ValidateNested()
   @Type(() => EfiCredentialsDto)
   efi?: EfiCredentialsDto
+
+  @ApiProperty({ type: PixBankCredentialsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PixBankCredentialsDto)
+  inter?: PixBankCredentialsDto
 }
 
 class TestGatewayDto {

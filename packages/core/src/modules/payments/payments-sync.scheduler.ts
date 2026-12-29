@@ -113,7 +113,7 @@ export class PaymentsSyncScheduler {
     }
   }
 
-  // Rede de segurança para Cora e Efí: o aviso delas pode se perder. Este job
+  // Rede de segurança para Cora, Efí e Inter: o aviso deles pode se perder. Este job
   // consulta as cobranças pendentes e confirma o que já foi pago. Sem credenciais
   // configuradas, não faz nada.
   @Cron(CronExpression.EVERY_MINUTE, { name: 'cora-pending-sync' })
@@ -124,6 +124,11 @@ export class PaymentsSyncScheduler {
   @Cron(CronExpression.EVERY_MINUTE, { name: 'efi-pending-sync' })
   syncPendingEfiCharges(): Promise<void> {
     return this.syncPendingPix('efi', 918273649)
+  }
+
+  @Cron(CronExpression.EVERY_MINUTE, { name: 'inter-pending-sync' })
+  syncPendingInterCharges(): Promise<void> {
+    return this.syncPendingPix('inter', 918273650)
   }
 
   private async syncPendingPix(gateway: PixGatewayName, defaultLockId: number): Promise<void> {

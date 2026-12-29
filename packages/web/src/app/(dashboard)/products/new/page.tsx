@@ -14,8 +14,8 @@ import { Textarea } from '@/components/ui/Textarea'
 import { ArrowLeft } from 'lucide-react'
 
 const gatewayOptionValues = ['', 'asaas', 'mercadopago', 'livepix', 'stripe'] as const
-// Cora e Efí só fazem PIX: aparecem apenas nesse método.
-const pixGatewayOptionValues = [...gatewayOptionValues, 'cora', 'efi'] as const
+// Cora, Efí e Inter só fazem PIX: aparecem apenas nesse método.
+const pixGatewayOptionValues = [...gatewayOptionValues, 'cora', 'efi', 'inter'] as const
 
 const schema = z.object({
   code:        z.string().min(2, 'Código obrigatório').regex(/^[A-Z0-9_-]+$/, 'Apenas letras maiúsculas, números e _-'),
@@ -159,6 +159,7 @@ export default function NewProductPage() {
                     { value: 'stripe', label: 'Stripe' },
                     { value: 'cora', label: 'Cora' },
                     { value: 'efi', label: 'Efí' },
+                    { value: 'inter', label: 'Banco Inter' },
                   ]}
                   {...register('gatewayRoutingPix')}
                 />
