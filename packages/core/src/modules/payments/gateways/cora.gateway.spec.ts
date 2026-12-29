@@ -92,6 +92,17 @@ describe('CoraGateway', () => {
     expect(calls).toHaveLength(0)
   })
 
+  it('simula o pagamento só no ambiente de teste', async () => {
+    route = () => ({ status: 200, body: { id: 'inv_abcdef1', status: 'PAID' } })
+    await gateway.simulatePayment('inv_abcdef1')
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', url: '/v2/invoices/pay', body: '{"id":"inv_abcdef1"}' })
+    expect(calls.at(-1)!.headers['idempotency-key']).toMatch(/^[0-9a-f-]{36}$/)
+    calls = []
+    gateway.setCredentials('production', 'int-teste')
+    await expect(gateway.simulatePayment('inv_abcdef1')).rejects.toThrow('ambiente de teste')
+    expect(calls).toHaveLength(0)
+  })
+
   it('registra o aviso só quando ainda não existe', async () => {
     const url = 'https://hub.exemplo.com/api/v1/webhooks/gateway/cora'
     route = c => (c.method === 'GET' ? { status: 200, body: [{ id: 'end_1', url, resource: 'invoice', trigger: 'paid', active: true }] } : { status: 500 })

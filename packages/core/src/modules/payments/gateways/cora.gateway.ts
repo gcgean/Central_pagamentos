@@ -131,6 +131,20 @@ export class CoraGateway {
     })
   }
 
+  /** Paga a cobrança de mentira. Só existe no ambiente de teste da Cora. */
+  async simulatePayment(invoiceId: string): Promise<void> {
+    this.assertInvoiceId(invoiceId)
+    if (this.environment !== 'stage') {
+      throw new BadRequestException('Simular pagamento só funciona no ambiente de teste da Cora.')
+    }
+    await this.request({
+      method: 'POST',
+      url: '/v2/invoices/pay',
+      headers: { 'Idempotency-Key': randomUUID() },
+      data: { id: invoiceId },
+    })
+  }
+
   /**
    * Imagem do QR Code em base64. A Cora entrega só a URL de um PNG público.
    * Falhar aqui não pode impedir a venda: o copia e cola continua valendo.

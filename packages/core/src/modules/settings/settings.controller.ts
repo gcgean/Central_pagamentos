@@ -1,16 +1,19 @@
 import {
-  Controller, Get, Put, Post, Body, UseGuards, BadRequestException,
+  Controller, Get, Put, Post, Body, Param, UseGuards, BadRequestException,
 } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger'
 import { IsOptional, IsString, IsIn, ValidateNested } from 'class-validator'
 import { Type } from 'class-transformer'
 import { ApiProperty } from '@nestjs/swagger'
+import { randomUUID } from 'node:crypto'
+import dayjs from 'dayjs'
 import { AdminJwtGuard } from '../../shared/guards/admin-jwt.guard'
 import { SettingsService, ActiveGateway } from './settings.service'
 import { LivePixGateway } from '../payments/gateways/livepix.gateway'
 import { StripeGateway } from '../payments/gateways/stripe.gateway'
-import { CoraGateway } from '../payments/gateways/cora.gateway'
+import { CoraGateway, CORA_MIN_AMOUNT } from '../payments/gateways/cora.gateway'
+import { cleanDocument, validateDocument } from '../../shared/utils/document.util'
 
 // ── DTOs ──────────────────────────────────────────────────────────────────────
 
@@ -84,6 +87,28 @@ class CoraCredentialsDto {
   clientId?: string
 }
 
+class EfiCredentialsDto {
+  @ApiProperty({ required: false, enum: ['stage', 'production'], description: 'Ambiente da Efí: teste (homologação) ou produção' })
+  @IsOptional()
+  @IsIn(['stage', 'production'])
+  environment?: 'stage' | 'production'
+
+  @ApiProperty({ required: false, description: 'Client ID do ambiente. O certificado .p12 fica em arquivo no servidor.' })
+  @IsOptional()
+  @IsString()
+  clientId?: string
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  clientSecret?: string
+
+  @ApiProperty({ required: false, description: 'Chave Pix da conta Efí que recebe' })
+  @IsOptional()
+  @IsString()
+  pixKey?: string
+}
+
 class UpdateGatewayDto {
   @ApiProperty({ enum: ['mercadopago', 'asaas', 'livepix', 'stripe'], required: false })
   @IsOptional()
@@ -119,12 +144,28 @@ class UpdateGatewayDto {
   @ValidateNested()
   @Type(() => CoraCredentialsDto)
   cora?: CoraCredentialsDto
+
+  @ApiProperty({ type: EfiCredentialsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EfiCredentialsDto)
+  efi?: EfiCredentialsDto
 }
 
 class TestGatewayDto {
   @ApiProperty({ enum: ['mercadopago', 'asaas', 'livepix', 'stripe', 'cora'] })
   @IsIn(['mercadopago', 'asaas', 'livepix', 'stripe', 'cora'])
   gateway: ActiveGateway | 'cora'
+}
+
+class CoraTestPixDto {
+  @ApiProperty({ description: 'Nome de quem vai pagar o Pix de teste' })
+  @IsString()
+  payerName: string
+
+  @ApiProperty({ description: 'CPF ou CNPJ de quem vai pagar. Vai só para a Cora, não fica salvo no Hub.' })
+  @IsString()
+  payerDocument: string
 }
 
 class RegisterLivePixWebhookDto {
@@ -297,6 +338,70 @@ export class SettingsController {
       }
     } catch (err: any) {
       throw new BadRequestException(err?.message ?? 'Falha ao registrar o aviso na Cora')
+    }
+  }
+
+  // ── Pix de teste da Cora ───────────────────────────────────────────────────
+  // Vai direto à Cora: não cria pedido, cobrança nem licença no Hub.
+
+  @Post('gateway/cora/test-pix')
+  @ApiOperation({ summary: 'Gera um Pix de teste de R$ 5,00 na Cora, sem criar pedido no Hub' })
+  createCoraTestPix(@Body() dto: CoraTestPixDto) {
+    const payerName = dto.payerName.trim()
+    const payerDocument = cleanDocument(dto.payerDocument)
+    if (!payerName) throw new BadRequestException('Informe o nome de quem vai pagar.')
+    if (!validateDocument(payerDocument, payerDocument.length === 14 ? 'PJ' : 'PF')) {
+      throw new BadRequestException('CPF ou CNPJ inválido.')
+    }
+    return this.withCora(async () => {
+      const invoice = await this.cora.createPixInvoice({
+        amount: CORA_MIN_AMOUNT,
+        description: 'Pix de teste do Hub',
+        dueDate: dayjs().add(1, 'day').format('YYYY-MM-DD'),
+        payerName,
+        payerDocument,
+        externalReference: `teste:${randomUUID()}`,
+      })
+      if (!invoice?.id || !invoice.pix?.emv) {
+        throw new BadRequestException('A Cora não gerou o código Pix. Confira se a conta tem uma chave Pix cadastrada.')
+      }
+      return {
+        id: invoice.id,
+        amount: CORA_MIN_AMOUNT,
+        pixCode: invoice.pix.emv,
+        pixQrCode: await this.cora.getQrCodeBase64(invoice),
+        paid: invoice.status === 'PAID',
+      }
+    })
+  }
+
+  @Get('gateway/cora/test-pix/:id')
+  @ApiOperation({ summary: 'Consulta na Cora se o Pix de teste foi pago' })
+  getCoraTestPix(@Param('id') id: string) {
+    return this.withCora(async () => {
+      const invoice = await this.cora.getInvoice(id)
+      return { id: invoice.id, paid: invoice.status === 'PAID' }
+    })
+  }
+
+  @Post('gateway/cora/test-pix/:id/pay')
+  @ApiOperation({ summary: 'Simula o pagamento do Pix de teste (só no ambiente de teste da Cora)' })
+  payCoraTestPix(@Param('id') id: string) {
+    return this.withCora(async () => {
+      await this.cora.simulatePayment(id)
+      return { ok: true }
+    })
+  }
+
+  private async withCora<T>(action: () => Promise<T>): Promise<T> {
+    const cfg = await this.settings.getGatewayConfig()
+    this.assertCoraReady(cfg)
+    try {
+      this.cora.setCredentials(cfg.cora.environment, cfg.cora.clientId)
+      return await action()
+    } catch (err: any) {
+      // 400 em vez de 502 para a mensagem real chegar ao frontend (proxy-safe).
+      throw new BadRequestException(err?.message ?? 'Falha ao falar com a Cora')
     }
   }
 

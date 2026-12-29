@@ -5,6 +5,7 @@ import { MercadoPagoGateway } from './gateways/mercadopago.gateway'
 import { LivePixGateway } from './gateways/livepix.gateway'
 import { StripeGateway } from './gateways/stripe.gateway'
 import { CoraGateway, CoraInvoice, CORA_MIN_AMOUNT } from './gateways/cora.gateway'
+import { EfiCharge, EfiGateway } from './gateways/efi.gateway'
 import { PaymentsRepository } from './payments.repository'
 import { CustomersService } from '../customers/customers.service'
 import { PlansService } from '../plans/plans.service'
@@ -43,6 +44,7 @@ export class CheckoutService {
     private readonly livepix: LivePixGateway,
     private readonly stripe: StripeGateway,
     private readonly cora: CoraGateway,
+    private readonly efi: EfiGateway,
     private readonly repo: PaymentsRepository,
     private readonly customers: CustomersService,
     private readonly plans: PlansService,
@@ -85,6 +87,10 @@ export class CheckoutService {
 
     if (activeGateway === 'cora') {
       return this.createCoraCheckout(params, plan, product, customer, gwConfig)
+    }
+
+    if (activeGateway === 'efi') {
+      return this.createEfiCheckout(params, plan, gwConfig)
     }
 
     return this.createAsaasCheckout(params, plan, product, customer)
@@ -568,6 +574,82 @@ export class CheckoutService {
     this.logger.log(`Checkout Cora criado: charge ${localCharge.id} → Cora ${remote.id}`)
 
     await this.persistCheckoutPayerDocument(params.customerId, payer)
+    return respond(localCharge, remote, qrCode)
+  }
+
+  // ── Efí (PIX direto, sem CPF do pagador) ──────────────────────────────────
+
+  private async createEfiCheckout(
+    params: CreateCheckoutParams,
+    plan: any,
+    gwConfig: Awaited<ReturnType<SettingsService['getGatewayConfig']>>,
+  ) {
+    if (!gwConfig.efi.isConfigured) {
+      throw new BadRequestException('Efí não configurada. Acesse Configurações → Efí.')
+    }
+    if (params.billingType !== 'PIX') {
+      throw new BadRequestException('A Efí atende apenas PIX. Escolha outro gateway para este método.')
+    }
+    const currency = String(plan.currency ?? 'BRL').trim()
+    if (currency !== 'BRL') {
+      throw new BadRequestException('A Efí só recebe em reais (BRL).')
+    }
+
+    const invoice = await this.repo.findInvoiceByOrigin(params.originType, params.originId)
+    if (!invoice) throw new BadRequestException('Fatura da cobrança não encontrada.')
+
+    this.efi.setCredentials(gwConfig.efi)
+
+    const expiresAt = dayjs().add(1, 'day')
+    const respond = (charge: any, remote: EfiCharge, qrCode: string | null) => ({
+      chargeId:         charge.id,
+      externalChargeId: remote.txid,
+      status:           charge.status,
+      checkoutUrl:      null,
+      pixCode:          remote.pixCopiaECola ?? null,
+      pixQrCode:        qrCode,
+      pixPayload:       remote.pixCopiaECola ?? null,
+      boletoUrl:        null,
+      amount:           plan.amount,
+      currency,
+      dueDate:          expiresAt.format('YYYY-MM-DD'),
+    })
+
+    // Mesmo cuidado da Cora: clicar de novo devolve o mesmo PIX, inclusive o que
+    // acabou de ser pago, para ninguém pagar duas vezes.
+    const reusable = await this.repo.findReusablePendingPix(
+      params.originType, params.originId, 'efi', plan.amount, 30,
+    )
+    if (reusable) {
+      const remote = await this.efi.getCharge(reusable.external_charge_id)
+      if (['ATIVA', 'CONCLUIDA'].includes(remote.status) && remote.pixCopiaECola) {
+        this.logger.log(`Reaproveitando PIX Efí pendente ${reusable.id}`)
+        return respond(reusable, remote, reusable.pix_qr_code ?? null)
+      }
+    }
+
+    const remote = await this.efi.createCharge({ amount: plan.amount, expiresInSeconds: 24 * 60 * 60 })
+    if (!remote?.txid || !remote.pixCopiaECola) {
+      this.logger.error(`Efí não devolveu o código PIX (cobrança ${remote?.txid ?? 'sem id'}, status ${remote?.status})`)
+      throw new BadRequestException('A Efí não gerou o código PIX. Confira a chave Pix em Configurações → Efí.')
+    }
+    const qrCode = await this.efi.getQrCodeImage(remote)
+
+    const localCharge = await this.repo.createCharge({
+      invoiceId:        invoice.id,
+      customerId:       params.customerId,
+      amount:           plan.amount,
+      currency,
+      paymentMethod:    'pix',
+      gatewayName:      'efi',
+      externalChargeId: remote.txid,
+      pixQrCode:        qrCode ?? undefined,
+      pixExpiresAt:     expiresAt.toDate(),
+      installmentCount: 1,
+      attemptNumber:    1,
+      maxAttempts:      3,
+    })
+    this.logger.log(`Checkout Efí criado: charge ${localCharge.id} → Efí ${remote.txid}`)
     return respond(localCharge, remote, qrCode)
   }
 

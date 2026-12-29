@@ -12,6 +12,7 @@
  *   - cora         exige no PIX (customer.document é obrigatório)
  *   - boleto       exige sempre, em qualquer gateway: o documento do sacado é
  *                  parte do próprio título bancário
+ *   - efi          não exige: no Pix de cobrança imediata o devedor é opcional
  *   - livepix      não coleta documento (checkout hospedado, sem campo)
  *   - stripe       não usa documento brasileiro
  */

@@ -22,12 +22,12 @@ export enum ProductGateway {
 }
 
 /** Gateways aceitos só no PIX — não valem como padrão do produto nem para cartão/boleto. */
-export const PIX_ONLY_GATEWAYS = ['cora'] as const
+export const PIX_ONLY_GATEWAYS = ['cora', 'efi'] as const
 
 export class GatewayRoutingDto {
   @ApiPropertyOptional({
     enum: [...Object.values(ProductGateway), ...PIX_ONLY_GATEWAYS],
-    description: 'Gateway usado quando o método escolhido no checkout for PIX. "cora" só é aceito aqui.',
+    description: 'Gateway usado quando o método escolhido no checkout for PIX. "cora" e "efi" só são aceitos aqui.',
   })
   @IsOptional()
   @IsIn([...Object.values(ProductGateway), ...PIX_ONLY_GATEWAYS])

@@ -128,9 +128,12 @@ export class WebhookProcessorService extends WorkerHost {
         )
         break
 
-      // ── Cora: aviso sem prova. A consulta à Cora decide se foi pago ──────
+      // ── Cora e Efí: aviso sem prova. A consulta ao banco decide se foi pago
       case 'cora.invoice':
-        await this.payments.confirmCoraCharge(String(payload?.chargeId ?? ''), retry)
+        await this.payments.confirmPixCharge('cora', String(payload?.chargeId ?? ''), retry)
+        break
+      case 'efi.pix':
+        await this.payments.confirmPixCharge('efi', String(payload?.chargeId ?? ''), retry)
         break
 
       // ── Pagamento falhou ─────────────────────────────────────────────────
@@ -211,6 +214,7 @@ import { MercadoPagoGateway } from '../payments/gateways/mercadopago.gateway'
 import { LivePixGateway } from '../payments/gateways/livepix.gateway'
 import { StripeGateway } from '../payments/gateways/stripe.gateway'
 import { CORA_INVOICE_ID } from '../payments/gateways/cora.gateway'
+import { EFI_TXID } from '../payments/gateways/efi.gateway'
 import { SettingsService } from '../settings/settings.service'
 
 @Controller({ path: 'webhooks', version: '1' })
@@ -254,6 +258,24 @@ export class WebhooksController {
         payload: { chargeId: coraResourceId, event: coraEventType },
         rawBody: Buffer.alloc(0),
       })
+    }
+
+    // Efí: um aviso pode trazer vários Pix. Guarda só os identificadores — o corpo
+    // original traz dados do pagador — e quem confirma é o processador.
+    if (provider === 'efi') {
+      const received = (Array.isArray(req.body?.pix) ? req.body.pix.slice(0, 100) : []).filter(
+        (p: any) => EFI_TXID.test(String(p?.txid ?? '')) && /^[A-Za-z0-9]{10,64}$/.test(String(p?.endToEndId ?? '')),
+      )
+      for (const p of received) {
+        await this.ingest.ingest({
+          gatewayName: 'efi',
+          eventType: 'efi.pix',
+          externalEventId: String(p.endToEndId),
+          payload: { chargeId: String(p.txid) },
+          rawBody: Buffer.alloc(0),
+        })
+      }
+      return { received: true, ignored: received.length === 0 }
     }
 
     const body = req.body

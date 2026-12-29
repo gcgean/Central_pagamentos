@@ -56,7 +56,7 @@ export class PaymentsController {
   syncPendingCora(@Query('limit') limit?: string) {
     const parsedLimit = Number(limit)
     const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 50) : 20
-    return this.service.syncPendingCoraChargesBatchThrottled(safeLimit)
+    return this.service.syncPendingPixBatch('cora', safeLimit)
   }
 
   @Post('sync-pending/livepix')

@@ -6,6 +6,7 @@ import { api } from '@/lib/api'
 import { Button } from '@/components/ui/Button'
 import { Card, CardBody, CardHeader } from '@/components/ui/Card'
 import { Input } from '@/components/ui/Input'
+import { PixTest } from './PixTest'
 
 type Environment = 'stage' | 'production'
 
@@ -136,6 +137,8 @@ export function CoraSettings({ config }: { config?: CoraConfig }) {
               Salvar Cora
             </Button>
           </div>
+
+          {config?.isConfigured && !changed && <PixTest key={config.environment} gateway="cora" environment={config.environment} />}
         </div>
       </CardBody>
     </Card>

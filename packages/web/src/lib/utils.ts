@@ -37,3 +37,8 @@ export function formatDocument(doc: string): string {
   if (d.length === 14) return d.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5')
   return doc
 }
+
+/** O QR Code chega do Hub como data URI ou como PNG em base64 puro. */
+export function pixQrSrc(image: string): string {
+  return image.startsWith('data:') ? image : `data:image/png;base64,${image}`
+}

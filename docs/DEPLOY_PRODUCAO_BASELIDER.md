@@ -121,9 +121,21 @@ chown -R 100:101 secrets/cora && chmod -R u=rX,go= secrets/cora
 
 4. Recrie só a API para ela enxergar a pasta. Se trocar os arquivos depois, use "Testar conexão", que os relê.
 5. No painel, em Configurações → Cora: escolha o ambiente, informe o Client ID, salve, teste a conexão e registre o aviso de pagamento.
-6. Repita os passos 2, 3 e 5 ao passar de teste para produção: cada ambiente tem Client ID, certificado e chave próprios.
+6. No mesmo cartão, use "Testar um Pix de R$ 5,00". Ele vai direto à Cora, sem criar pedido no Hub; no ambiente de teste, "Simular pagamento" faz o papel do pagador.
+7. Repita os passos 2, 3, 5 e 6 ao passar de teste para produção: cada ambiente tem Client ID, certificado e chave próprios.
 
 O aviso da Cora não tem assinatura; por isso ele nunca libera nada sozinho. O Hub consulta a cobrança na Cora e confere o valor. Uma varredura por minuto cobre avisos perdidos (`CORA_PENDING_SYNC_ENABLED=false` desliga).
+
+## Efí (PIX, sem CPF)
+
+Só entra em uso quando um produto tem **Efí** escolhida no método PIX. O certificado nunca vai para o painel, o banco ou o git.
+
+1. Na Efí: API → Criar aplicação → API Pix, com os escopos `cob.write`, `cob.read`, `payloadlocation.read`, `webhook.write`, `webhook.read`, `gn.pix.evp.write` e `gn.pix.evp.read`.
+2. Na Efí: API → Meus Certificados → Novo Certificado. O arquivo `.p12` só pode ser baixado uma vez.
+3. No servidor, coloque o arquivo como `secrets/efi/stage/certificado.p12` (teste) ou `secrets/efi/production/certificado.p12` e rode `chown -R 100:101 secrets/efi && chmod -R u=rX,go= secrets/efi`.
+4. No painel, em Configurações → Efí: escolha o ambiente, informe Client ID e Client Secret, salve, teste a conexão, escolha a chave Pix, faça o Pix de teste e registre o aviso de pagamento.
+
+No ambiente de teste a Efí paga sozinha as cobranças de até R$ 10,00. O aviso dela nunca libera nada sozinho: o Hub consulta a cobrança e confere o valor. Uma varredura por minuto cobre avisos perdidos (`EFI_PENDING_SYNC_ENABLED=false` desliga).
 
 ## 8) Rotina de atualização
 

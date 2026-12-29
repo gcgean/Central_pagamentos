@@ -11,26 +11,26 @@ const settings: any = { getGatewayConfig: async () => cfg }
 describe('Cora: confirmação', () => {
   let repo: any, cora: any, invoices: any, service: PaymentsService
   beforeEach(() => {
-    repo = { findChargeByExternalId: jest.fn(async () => ({ id: 'c1', status: 'pending', amount: 990 })), listPendingCoraCharges: jest.fn(async () => [{ id: 'c1', externalChargeId: ID }]), touchCharge: jest.fn() }
+    repo = { findChargeByExternalId: jest.fn(async () => ({ id: 'c1', status: 'pending', amount: 990 })), listPendingPix: jest.fn(async () => [{ id: 'c1', externalChargeId: ID }]), touchCharge: jest.fn() }
     cora = { setCredentials: jest.fn(), getInvoice: jest.fn(async () => ({ id: ID, status: 'PAID', total_amount: 990, total_paid: 990, customer: { name: 'Fulano' } })) }
     invoices = { markPaid: jest.fn(async () => undefined), markFailed: jest.fn(async () => undefined) }
-    service = new PaymentsService({} as any, {} as any, {} as any, {} as any, cora, settings, repo, invoices)
+    service = new PaymentsService({} as any, {} as any, {} as any, {} as any, cora, {} as any, settings, repo, invoices)
   })
 
   it('aviso falso não libera: a Cora diz que está em aberto', async () => {
     cora.getInvoice.mockResolvedValue({ id: ID, status: 'OPEN', total_paid: 0 })
-    expect(await service.confirmCoraCharge(ID)).toBe('pending')
+    expect(await service.confirmPixCharge('cora', ID)).toBe('pending')
     expect(invoices.markPaid).not.toHaveBeenCalled()
   })
 
   it('aviso de cobrança desconhecida nem chega a consultar a Cora', async () => {
     repo.findChargeByExternalId.mockResolvedValue(null)
-    expect(await service.confirmCoraCharge(ID)).toBe('pending')
+    expect(await service.confirmPixCharge('cora', ID)).toBe('pending')
     expect(cora.getInvoice).not.toHaveBeenCalled()
   })
 
   it('paga: libera uma vez, mesmo com aviso e varredura juntos, sem guardar o nome', async () => {
-    const r = await Promise.all([service.confirmCoraCharge(ID), service.confirmCoraCharge(ID)])
+    const r = await Promise.all([service.confirmPixCharge('cora', ID), service.confirmPixCharge('cora', ID)])
     expect(r).toEqual(['paid', 'paid'])
     expect(invoices.markPaid).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(invoices.markPaid.mock.calls[0])).not.toContain('Fulano')
@@ -38,24 +38,24 @@ describe('Cora: confirmação', () => {
 
   it('valor menor que o cobrado não libera', async () => {
     cora.getInvoice.mockResolvedValue({ id: ID, status: 'PAID', total_paid: 500 })
-    expect(await service.confirmCoraCharge(ID)).toBe('pending')
+    expect(await service.confirmPixCharge('cora', ID)).toBe('pending')
     expect(invoices.markPaid).not.toHaveBeenCalled()
   })
 
   it('já paga: ignora repetição, mas a nova tentativa do aviso refaz a liberação', async () => {
     repo.findChargeByExternalId.mockResolvedValue({ id: 'c1', status: 'paid', amount: 990 })
-    await service.confirmCoraCharge(ID)
+    await service.confirmPixCharge('cora', ID)
     expect(invoices.markPaid).not.toHaveBeenCalled()
-    await service.confirmCoraCharge(ID, true)
+    await service.confirmPixCharge('cora', ID, true)
     expect(invoices.markPaid).toHaveBeenCalledTimes(1)
   })
 
   it('varredura segue depois de um erro e não roda sem credenciais', async () => {
-    repo.listPendingCoraCharges.mockResolvedValue([{ id: 'c0', externalChargeId: 'inv_erro000' }, { id: 'c1', externalChargeId: ID }])
+    repo.listPendingPix.mockResolvedValue([{ id: 'c0', externalChargeId: 'inv_erro000' }, { id: 'c1', externalChargeId: ID }])
     cora.getInvoice.mockRejectedValueOnce(new Error('fora do ar'))
-    expect(await service.syncPendingCoraChargesBatchThrottled(20, 0)).toEqual({ scanned: 2, paid: 1, failed: 0 })
+    expect(await service.syncPendingPixBatch('cora', 20, 0)).toEqual({ scanned: 2, paid: 1, failed: 0 })
     cfg.cora.isConfigured = false
-    expect((await service.syncPendingCoraChargesBatchThrottled(20, 0)).scanned).toBe(0)
+    expect((await service.syncPendingPixBatch('cora', 20, 0)).scanned).toBe(0)
     cfg.cora.isConfigured = true
   })
 })
@@ -64,7 +64,7 @@ describe('Cora: checkout', () => {
   const email = 'a@b.com'
   let repo: any, cora: any, amount: number, reusable: any
   const run = (over: any = {}, product: any = { gatewayRouting: { PIX: 'cora' } }) => {
-    const service = new CheckoutService({ get: () => '' } as any, settings, {} as any, {} as any, {} as any, {} as any, cora, repo,
+    const service = new CheckoutService({ get: () => '' } as any, settings, {} as any, {} as any, {} as any, {} as any, cora, {} as any, repo,
       { findById: async () => ({ legalName: 'Fulano', email, documentClean: buildSyntheticDocument(email, 'PF') }), persistDocumentFromCheckout: jest.fn() } as any,
       { findById: async () => ({ status: 'active', amount, currency: 'BRL', name: 'Mensal' }) } as any,
       { findById: async () => ({ name: 'Produto', ...product }) } as any)
@@ -97,7 +97,7 @@ describe('Cora: checkout', () => {
   })
 
   it('documento sintético que passa nos dígitos também é recusado', async () => {
-    const service: any = new CheckoutService({} as any, settings, {} as any, {} as any, {} as any, {} as any, cora, repo, {} as any, {} as any, {} as any)
+    const service: any = new CheckoutService({} as any, settings, {} as any, {} as any, {} as any, {} as any, cora, {} as any, repo, {} as any, {} as any, {} as any)
     expect(() => service.assertRealDocument(buildSyntheticDocument(email, 'PF', 3), ' A@B.com ')).toThrow()
     expect(() => service.assertRealDocument('52998224725', email)).not.toThrow()
   })

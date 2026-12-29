@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { Cron, CronExpression } from '@nestjs/schedule'
-import { PaymentsService } from './payments.service'
+import { PaymentsService, PixGatewayName } from './payments.service'
 import { Inject } from '@nestjs/common'
 import { DATABASE_CONNECTION } from '../../shared/database/database.module'
 import type { Sql } from 'postgres'
@@ -113,29 +113,38 @@ export class PaymentsSyncScheduler {
     }
   }
 
-  // Rede de segurança para a Cora: o webhook dela tenta 3 vezes e desiste. Este
-  // job consulta as cobranças pendentes e confirma o que já foi pago. Sem
-  // credenciais da Cora configuradas, não faz nada.
+  // Rede de segurança para Cora e Efí: o aviso delas pode se perder. Este job
+  // consulta as cobranças pendentes e confirma o que já foi pago. Sem credenciais
+  // configuradas, não faz nada.
   @Cron(CronExpression.EVERY_MINUTE, { name: 'cora-pending-sync' })
-  async syncPendingCoraCharges(): Promise<void> {
-    const enabled = this.config.get<string>('CORA_PENDING_SYNC_ENABLED', 'true') !== 'false'
-    if (!enabled) return
+  syncPendingCoraCharges(): Promise<void> {
+    return this.syncPendingPix('cora', 918273648)
+  }
 
-    const lockId = Number(this.config.get<string>('CORA_PENDING_SYNC_LOCK_ID', '918273648')) || 918273648
+  @Cron(CronExpression.EVERY_MINUTE, { name: 'efi-pending-sync' })
+  syncPendingEfiCharges(): Promise<void> {
+    return this.syncPendingPix('efi', 918273649)
+  }
+
+  private async syncPendingPix(gateway: PixGatewayName, defaultLockId: number): Promise<void> {
+    const prefix = `${gateway.toUpperCase()}_PENDING_SYNC`
+    if (this.config.get<string>(`${prefix}_ENABLED`, 'true') === 'false') return
+
+    const lockId = Number(this.config.get<string>(`${prefix}_LOCK_ID`)) || defaultLockId
     const [lock] = await this.sql`SELECT pg_try_advisory_lock(${lockId}) AS locked`
     if (!lock?.locked) {
-      this.logger.debug('Sincronização Cora de pendentes ignorada: lock já em uso por outra instância')
+      this.logger.debug(`Sincronização ${gateway} de pendentes ignorada: lock já em uso por outra instância`)
       return
     }
 
     try {
-      const batchSize = Number(this.config.get<string>('CORA_PENDING_SYNC_BATCH', '20')) || 20
-      const delayMs = Number(this.config.get<string>('CORA_PENDING_SYNC_DELAY_MS', '350')) || 350
-      const result = await this.payments.syncPendingCoraChargesBatchThrottled(batchSize, delayMs)
+      const batchSize = Number(this.config.get<string>(`${prefix}_BATCH`)) || 20
+      const delayMs = Number(this.config.get<string>(`${prefix}_DELAY_MS`)) || 350
+      const result = await this.payments.syncPendingPixBatch(gateway, batchSize, delayMs)
 
       if (result.paid > 0 || result.failed > 0) {
         this.logger.log(
-          `Sincronização Cora de pendentes concluída: varridas=${result.scanned}, pagas=${result.paid}, falhas=${result.failed}`,
+          `Sincronização ${gateway} de pendentes concluída: varridas=${result.scanned}, pagas=${result.paid}, falhas=${result.failed}`,
         )
       }
     } finally {

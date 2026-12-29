@@ -228,17 +228,17 @@ export class PaymentsRepository {
   }
 
   /**
-   * Pendentes da Cora para a rede de segurança do webhook. Aqui é uma consulta
+   * PIX pendentes da Cora ou da Efí para a rede de segurança do webhook. Aqui é uma consulta
    * por cobrança, então a fila gira: as novas (30 min) entram sempre; as mais
    * antigas, só 15 min depois da última conferência (touchCharge). Assim um
    * monte de PIX abandonado não tira a vez de quem acabou de pagar.
    */
-  async listPendingCoraCharges(limit = 20, maxAgeHours = 96): Promise<Array<{ id: string; externalChargeId: string }>> {
+  async listPendingPix(gatewayName: string, limit: number, maxAgeHours: number): Promise<Array<{ id: string; externalChargeId: string }>> {
     const rows = await this.sql`
       SELECT id, external_charge_id
       FROM charges
       WHERE status = 'pending'
-        AND gateway_name = 'cora'
+        AND gateway_name = ${gatewayName}
         AND external_charge_id IS NOT NULL
         AND created_at > NOW() - (${maxAgeHours} * INTERVAL '1 hour')
         AND (

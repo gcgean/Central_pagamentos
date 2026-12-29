@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Spinner } from '@/components/ui/Spinner'
 import { CoraSettings, type CoraConfig } from '@/components/payments/CoraSettings'
+import { EfiSettings, type EfiConfig } from '@/components/payments/EfiSettings'
 import {
   Settings, CreditCard, CheckCircle2, XCircle,
   Eye, EyeOff, Zap, TestTube2, AlertCircle, Radio, Link2, Layers,
@@ -26,6 +27,7 @@ interface GatewayConfig {
   livepix: { clientId: string; clientSecret: string; scope: string; isConfigured: boolean }
   stripe: { secretKey: string; publishableKey: string; webhookSecret: string; isConfigured: boolean }
   cora?: CoraConfig
+  efi?: EfiConfig
 }
 
 const schema = z.object({
@@ -784,6 +786,8 @@ export default function SettingsPage() {
           </Button>
         </div>
       </form>
+
+      <EfiSettings config={config?.efi} />
 
       <CoraSettings config={config?.cora} />
     </div>

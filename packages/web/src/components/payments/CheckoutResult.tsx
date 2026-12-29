@@ -1,7 +1,7 @@
 'use client'
 import { useState } from 'react'
 import { Copy, Check, ExternalLink, QrCode } from 'lucide-react'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { formatCurrency, formatDate, pixQrSrc } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
 
 export interface CheckoutResultData {
@@ -55,7 +55,7 @@ export function CheckoutResult({ result, onClose }: { result: CheckoutResultData
           {result.pixQrCode && (
             <div className="flex justify-center p-4 bg-white border border-gray-200 rounded-xl">
               <img
-                src={`data:image/png;base64,${result.pixQrCode}`}
+                src={pixQrSrc(result.pixQrCode)}
                 alt="QR Code PIX"
                 className="w-48 h-48"
               />

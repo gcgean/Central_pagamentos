@@ -2,6 +2,7 @@ import { Injectable, OnModuleInit } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { SettingsRepository } from './settings.repository'
 import { coraCertFiles, CoraEnvironment } from '../payments/gateways/cora.gateway'
+import { efiCertFile, EfiCredentials, EfiEnvironment } from '../payments/gateways/efi.gateway'
 
 export type ActiveGateway = 'mercadopago' | 'asaas' | 'livepix' | 'stripe'
 
@@ -37,6 +38,12 @@ export interface GatewayConfig {
     certificatePresent: boolean
     isConfigured: boolean
   }
+  // Também só PIX, escolhida por produto. Teste e produção têm credenciais
+  // próprias, guardadas separadas: trocar de ambiente não apaga nada.
+  efi: EfiCredentials & {
+    certificatePresent: boolean
+    isConfigured: boolean
+  }
 }
 
 export interface UpdateGatewayConfigDto {
@@ -63,6 +70,7 @@ export interface UpdateGatewayConfigDto {
     environment?: CoraEnvironment
     clientId?: string
   }
+  efi?: Partial<EfiCredentials>
 }
 
 @Injectable()
@@ -104,6 +112,17 @@ export class SettingsService implements OnModuleInit {
       this.config.get<string>('CORA_CERT_DIR', '/run/secrets/cora'), coraEnvironment,
     ).present
 
+    const efiEnvironment: EfiEnvironment = settings['gateway.efi.environment'] === 'production' ? 'production' : 'stage'
+    const efi: EfiCredentials = {
+      environment:  efiEnvironment,
+      clientId:     settings[`gateway.efi.${efiEnvironment}.client_id`] ?? '',
+      clientSecret: settings[`gateway.efi.${efiEnvironment}.client_secret`] ?? '',
+      pixKey:       settings[`gateway.efi.${efiEnvironment}.pix_key`] ?? '',
+    }
+    const efiCertificatePresent = efiCertFile(
+      this.config.get<string>('EFI_CERT_DIR', '/run/secrets/efi'), efiEnvironment,
+    ).present
+
     const dbActive = settings['gateway.active']
     const activeGateway: ActiveGateway =
       dbActive === 'mercadopago' || dbActive === 'livepix' || dbActive === 'stripe' ? dbActive : 'asaas'
@@ -138,6 +157,11 @@ export class SettingsService implements OnModuleInit {
         certificatePresent: coraCertificatePresent,
         isConfigured:       !!coraClientId && coraCertificatePresent,
       },
+      efi: {
+        ...efi,
+        certificatePresent: efiCertificatePresent,
+        isConfigured:       !!efi.clientId && !!efi.clientSecret && !!efi.pixKey && efiCertificatePresent,
+      },
     }
   }
 
@@ -166,6 +190,10 @@ export class SettingsService implements OnModuleInit {
         secretKey:     cfg.stripe.secretKey ? this.mask(cfg.stripe.secretKey) : '',
         publishableKey: cfg.stripe.publishableKey,
         webhookSecret:  cfg.stripe.webhookSecret ? this.mask(cfg.stripe.webhookSecret) : '',
+      },
+      efi: {
+        ...cfg.efi,
+        clientSecret: cfg.efi.clientSecret ? this.mask(cfg.efi.clientSecret) : '',
       },
     }
   }
@@ -219,6 +247,15 @@ export class SettingsService implements OnModuleInit {
     }
     if (dto.cora?.clientId !== undefined && dto.cora.clientId.trim() !== '') {
       await this.repo.set('gateway.cora.client_id', dto.cora.clientId.trim())
+    }
+
+    if (dto.efi) {
+      const environment = dto.efi.environment ?? (await this.getGatewayConfig()).efi.environment
+      await this.repo.set('gateway.efi.environment', environment)
+      const fields = { client_id: dto.efi.clientId, client_secret: dto.efi.clientSecret, pix_key: dto.efi.pixKey }
+      for (const [field, value] of Object.entries(fields)) {
+        if (value?.trim()) await this.repo.set(`gateway.efi.${environment}.${field}`, value.trim())
+      }
     }
 
     return this.getGatewayConfigMasked()

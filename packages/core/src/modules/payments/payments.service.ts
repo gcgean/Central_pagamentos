@@ -3,10 +3,21 @@ import { AsaasGateway } from './gateways/asaas.gateway'
 import { MercadoPagoGateway } from './gateways/mercadopago.gateway'
 import { LivePixGateway } from './gateways/livepix.gateway'
 import { StripeGateway } from './gateways/stripe.gateway'
-import { CoraGateway, CoraInvoice } from './gateways/cora.gateway'
+import { CoraGateway } from './gateways/cora.gateway'
+import { EfiGateway } from './gateways/efi.gateway'
 import { PaymentsRepository } from './payments.repository'
 import { SettingsService } from '../settings/settings.service'
 import { InvoicesService } from '../invoices/invoices.service'
+
+/** Gateways em que a confirmação vem da consulta ao banco, nunca do aviso. */
+export type PixGatewayName = 'cora' | 'efi'
+
+interface RemotePix {
+  id: string
+  state: 'paid' | 'cancelled' | 'open'
+  paidAmount: number // em centavos
+  record: Record<string, unknown>
+}
 
 @Injectable()
 export class PaymentsService {
@@ -19,6 +30,7 @@ export class PaymentsService {
     private readonly livepix: LivePixGateway,
     private readonly stripe: StripeGateway,
     private readonly cora: CoraGateway,
+    private readonly efi: EfiGateway,
     private readonly settings: SettingsService,
     private readonly repo: PaymentsRepository,
     private readonly invoices: InvoicesService,
@@ -45,6 +57,8 @@ export class PaymentsService {
       throw new BadRequestException(
         'A API da Cora não disponibiliza estorno. Faça a devolução do Pix pelo aplicativo ou pelo Cora Web.',
       )
+    } else if (gateway === 'efi') {
+      throw new BadRequestException('Faça a devolução do Pix pelo aplicativo ou pelo site da Efí.')
     } else {
       await this.asaas.refundPayment(externalChargeId, value)
     }
@@ -71,6 +85,9 @@ export class PaymentsService {
     } else if (gateway === 'cora') {
       await this.useCora()
       await this.cora.cancelInvoice(externalChargeId)
+    } else if (gateway === 'efi') {
+      await this.useEfi()
+      await this.efi.cancelCharge(externalChargeId)
     } else {
       await this.asaas.cancelCharge(externalChargeId)
     }
@@ -155,6 +172,10 @@ export class PaymentsService {
     if (gateway === 'cora') {
       await this.useCora()
       return this.cora.getInvoice(externalChargeId)
+    }
+    if (gateway === 'efi') {
+      await this.useEfi()
+      return this.efi.getCharge(externalChargeId)
     }
     return this.asaas.getCharge(externalChargeId)
   }
@@ -435,94 +456,124 @@ export class PaymentsService {
 
   private livePixUltimoResumoEmMs = 0
 
-  // ── Cora: confirmação de PIX ────────────────────────────────────────────────
+  // ── Cora e Efí: confirmação de PIX ──────────────────────────────────────────
   //
-  // O aviso da Cora chega sem corpo e sem assinatura: qualquer um pode imitar.
-  // Por isso o webhook e a varredura passam os dois por aqui, e só a consulta à
-  // própria Cora, com o valor conferido, libera alguma coisa.
+  // O aviso delas chega sem prova de origem: qualquer um pode imitar. Por isso o
+  // webhook e a varredura passam os dois por aqui, e só a consulta ao próprio
+  // banco, com o valor conferido, libera alguma coisa.
 
-  private readonly coraEmAndamento = new Map<string, Promise<'paid' | 'failed' | 'pending'>>()
+  private readonly pixEmAndamento = new Map<string, Promise<'paid' | 'failed' | 'pending'>>()
 
   /**
    * `retry` é a nova tentativa do webhook: refaz a liberação mesmo com a cobrança
    * já marcada como paga, porque a tentativa anterior pode ter parado no meio.
    */
-  confirmCoraCharge(externalChargeId: string, retry = false): Promise<'paid' | 'failed' | 'pending'> {
+  confirmPixCharge(gateway: PixGatewayName, externalChargeId: string, retry = false): Promise<'paid' | 'failed' | 'pending'> {
     // Webhook e varredura podem chegar juntos na mesma cobrança: o segundo espera
     // o resultado do primeiro em vez de registrar o pagamento de novo.
-    const running = this.coraEmAndamento.get(externalChargeId)
+    const key = `${gateway}:${externalChargeId}`
+    const running = this.pixEmAndamento.get(key)
     if (running) return running
-    const task = this.confirmCoraChargeNow(externalChargeId, retry)
-      .finally(() => this.coraEmAndamento.delete(externalChargeId))
-    this.coraEmAndamento.set(externalChargeId, task)
+    const task = this.confirmPixChargeNow(gateway, externalChargeId, retry)
+      .finally(() => this.pixEmAndamento.delete(key))
+    this.pixEmAndamento.set(key, task)
     return task
   }
 
-  private async confirmCoraChargeNow(
+  private async confirmPixChargeNow(
+    gateway: PixGatewayName,
     externalChargeId: string,
     retry: boolean,
   ): Promise<'paid' | 'failed' | 'pending'> {
-    // Primeiro o banco local: aviso de cobrança desconhecida não gera chamada à Cora.
-    const charge = await this.repo.findChargeByExternalId('cora', externalChargeId)
+    // Primeiro o banco local: aviso de cobrança desconhecida não gera chamada externa.
+    const charge = await this.repo.findChargeByExternalId(gateway, externalChargeId)
     if (!charge) {
-      this.logger.warn(`Cora: cobrança ${externalChargeId} não existe no Hub — aviso ignorado`)
+      this.logger.warn(`${gateway}: cobrança ${externalChargeId} não existe no Hub — aviso ignorado`)
       return 'pending'
     }
     if (charge.status === 'refunded') return 'pending'
     if (charge.status === 'paid' && !retry) return 'paid'
 
-    await this.useCora()
-    const invoice = await this.cora.getInvoice(externalChargeId)
+    const remote = gateway === 'cora'
+      ? await this.readCoraCharge(externalChargeId)
+      : await this.readEfiCharge(externalChargeId)
 
-    if (invoice.status === 'PAID') {
-      if (invoice.id !== externalChargeId || !(Number(invoice.total_paid) >= Number(charge.amount))) {
+    if (remote.state === 'paid') {
+      if (remote.id !== externalChargeId || !(remote.paidAmount >= Number(charge.amount))) {
         this.logger.error(
-          `Cora: cobrança ${externalChargeId} consta paga com valor divergente (recebido ${invoice.total_paid}, esperado ${charge.amount}) — não liberada`,
+          `${gateway}: cobrança ${externalChargeId} consta paga com valor divergente (recebido ${remote.paidAmount}, esperado ${charge.amount}) — não liberada`,
         )
         return 'pending'
       }
-      await this.invoices.markPaid(externalChargeId, this.coraPaymentRecord(invoice))
+      await this.invoices.markPaid(externalChargeId, remote.record)
       return 'paid'
     }
-    if (invoice.status === 'CANCELLED' && charge.status === 'pending') {
-      await this.invoices.markFailed(externalChargeId, 'cora_cancelled')
+    if (remote.state === 'cancelled' && charge.status === 'pending') {
+      await this.invoices.markFailed(externalChargeId, `${gateway}_cancelled`)
       return 'failed'
     }
     return 'pending'
   }
 
-  /** O que fica guardado do pagamento: sem nome nem documento do pagador. */
-  private coraPaymentRecord(invoice: CoraInvoice) {
+  // `record` é o que fica guardado do pagamento: sem nome nem documento do pagador.
+
+  private async readCoraCharge(id: string): Promise<RemotePix> {
+    await this.useCora()
+    const invoice = await this.cora.getInvoice(id)
     return {
       id: invoice.id,
-      status: invoice.status,
-      code: invoice.code ?? null,
-      total_amount: invoice.total_amount,
-      total_paid: invoice.total_paid,
-      occurrence_date: invoice.occurrence_date ?? null,
+      state: invoice.status === 'PAID' ? 'paid' : invoice.status === 'CANCELLED' ? 'cancelled' : 'open',
+      paidAmount: Number(invoice.total_paid),
+      record: {
+        id: invoice.id,
+        status: invoice.status,
+        code: invoice.code ?? null,
+        total_amount: invoice.total_amount,
+        total_paid: invoice.total_paid,
+        occurrence_date: invoice.occurrence_date ?? null,
+      },
     }
   }
 
-  async syncPendingCoraChargesBatchThrottled(
+  private async readEfiCharge(txid: string): Promise<RemotePix> {
+    await this.useEfi()
+    const charge = await this.efi.getCharge(txid)
+    const paidAmount = this.efi.paidAmount(charge)
+    return {
+      id: charge.txid,
+      state: charge.status === 'CONCLUIDA' ? 'paid' : String(charge.status).startsWith('REMOVIDA') ? 'cancelled' : 'open',
+      paidAmount,
+      record: {
+        id: charge.txid,
+        status: charge.status,
+        total_paid: paidAmount,
+        end_to_end_id: charge.pix?.[0]?.endToEndId ?? null,
+        paid_at: charge.pix?.[0]?.horario ?? null,
+      },
+    }
+  }
+
+  async syncPendingPixBatch(
+    gateway: PixGatewayName,
     limit = 20,
     delayMs = 350,
     maxAgeHours = 96,
   ): Promise<{ scanned: number; paid: number; failed: number }> {
     const cfg = await this.settings.getGatewayConfig()
-    if (!cfg.cora.isConfigured) return { scanned: 0, paid: 0, failed: 0 }
+    if (!cfg[gateway].isConfigured) return { scanned: 0, paid: 0, failed: 0 }
 
-    const pending = await this.repo.listPendingCoraCharges(limit, maxAgeHours)
+    const pending = await this.repo.listPendingPix(gateway, limit, maxAgeHours)
     let paid = 0
     let failed = 0
     for (let index = 0; index < pending.length; index++) {
       const charge = pending[index]
       try {
-        const result = await this.confirmCoraCharge(charge.externalChargeId)
+        const result = await this.confirmPixCharge(gateway, charge.externalChargeId)
         if (result === 'paid') paid++
         if (result === 'failed') failed++
       } catch (error) {
         const message = error instanceof Error ? error.message : 'erro desconhecido'
-        this.logger.warn(`Falha ao sincronizar cobrança Cora pendente ${charge.id}: ${message}`)
+        this.logger.warn(`Falha ao sincronizar cobrança ${gateway} pendente ${charge.id}: ${message}`)
       }
       await this.repo.touchCharge(charge.id)
       if (delayMs > 0 && index < pending.length - 1) await this.sleep(delayMs)
@@ -533,6 +584,11 @@ export class PaymentsService {
   private async useCora(): Promise<void> {
     const { cora } = await this.settings.getGatewayConfig()
     this.cora.setCredentials(cora.environment, cora.clientId)
+  }
+
+  private async useEfi(): Promise<void> {
+    const { efi } = await this.settings.getGatewayConfig()
+    this.efi.setCredentials(efi)
   }
 
   private async sleep(ms: number): Promise<void> {

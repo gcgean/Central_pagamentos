@@ -56,6 +56,8 @@ services:
     volumes:
       # Certificado e chave da Cora (stage/ e production/). Fora do git.
       - ./secrets/cora:/run/secrets/cora:ro
+      # Certificado da Efí (stage/ e production/). Fora do git.
+      - ./secrets/efi:/run/secrets/efi:ro
     ports:
       - '127.0.0.1:3005:3005'
     networks:

@@ -26,7 +26,7 @@ interface Product {
   description?: string
   trialDays?: number
   gatewayName?: GatewayId | null
-  gatewayRouting?: { PIX?: GatewayId | 'cora'; CREDIT_CARD?: GatewayId; BOLETO?: GatewayId } | null
+  gatewayRouting?: { PIX?: GatewayId | 'cora' | 'efi'; CREDIT_CARD?: GatewayId; BOLETO?: GatewayId } | null
   isActive: boolean
   createdAt: string
 }
@@ -62,8 +62,8 @@ const planSchema = z.object({
 type PlanFormData = z.infer<typeof planSchema>
 
 const gatewayOptionValues = ['', 'asaas', 'mercadopago', 'livepix', 'stripe'] as const
-// A Cora só faz PIX: aparece apenas nesse método.
-const pixGatewayOptionValues = [...gatewayOptionValues, 'cora'] as const
+// Cora e Efí só fazem PIX: aparecem apenas nesse método.
+const pixGatewayOptionValues = [...gatewayOptionValues, 'cora', 'efi'] as const
 
 const productSchema = z.object({
   trialDays: z.coerce.number().int().min(0, 'Dias de trial deve ser maior ou igual a 0'),
@@ -79,6 +79,7 @@ const gatewayLabels: Record<string, string> = {
   livepix: 'LivePix',
   stripe: 'Stripe',
   cora: 'Cora',
+  efi: 'Efí',
 }
 
 type ProductFormData = z.infer<typeof productSchema>
@@ -654,6 +655,7 @@ export default function ProductDetailPage() {
                   { value: 'livepix', label: 'LivePix' },
                   { value: 'stripe', label: 'Stripe' },
                   { value: 'cora', label: 'Cora' },
+                  { value: 'efi', label: 'Efí' },
                 ]}
                 {...registerProduct('gatewayRoutingPix')}
               />
