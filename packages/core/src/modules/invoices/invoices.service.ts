@@ -124,7 +124,7 @@ export class InvoicesService {
     const expiresAt = plan?.intervalUnit === 'lifetime'
       ? null  // vitalício
       : plan
-        ? dayjs().add(plan.intervalCount, plan.intervalUnit).toDate()
+        ? (await this.baseDaNovaValidade(order.customerId, order.productId)).add(plan.intervalCount, plan.intervalUnit).toDate()
         : null
 
     await this.licenses.emit({
@@ -137,6 +137,19 @@ export class InvoicesService {
       maxUsers: plan?.maxUsers,
       featureSet: plan?.featureSet,
     })
+  }
+
+  // Quem renova antes de vencer soma o período novo ao que já tinha pago. Contar
+  // de hoje apagava os dias que sobravam e, com plano anual, um mensal pago
+  // depois trocaria o ano por um mês.
+  private async baseDaNovaValidade(customerId: string, productId: string) {
+    const atual = await this.licenses.findByCustomerAndProduct(customerId, productId)
+    const agora = dayjs()
+    const pagaEmDia = !!atual?.expiresAt
+      && atual.status === 'active'
+      && atual.originType !== 'trial'
+      && dayjs(atual.expiresAt).isAfter(agora)
+    return pagaEmDia ? dayjs(atual!.expiresAt!) : agora
   }
 
   async markFailed(externalChargeId: string, reason: string): Promise<void> {

@@ -27,7 +27,7 @@ describe('AccessService', () => {
       id: 'lic-1',
       originType: 'subscription',
       status: 'active',
-      expiresAt: new Date('2026-12-31T00:00:00.000Z'),
+      expiresAt: new Date('2099-12-31T00:00:00.000Z'),
       featureSet: { reports: true },
       maxUsers: 12,
     })
@@ -52,7 +52,7 @@ describe('AccessService', () => {
       id: 'lic-1',
       originType: 'subscription',
       status: 'active',
-      expiresAt: new Date('2026-12-31T00:00:00.000Z'),
+      expiresAt: new Date('2099-12-31T00:00:00.000Z'),
       featureSet: {},
       maxUsers: 5,
     })
